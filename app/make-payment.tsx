@@ -16,6 +16,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { DatePickerField } from '@/components/date-picker-field';
 import { useToast } from '@/context/ToastContext';
 import { useAppPalette } from '@/hooks/use-app-palette';
 import { AccountService, type AccountDto, type UserSearchDto } from '@/services/accountService';
@@ -55,6 +56,9 @@ export default function SplitPaymentScreen() {
   const [selectedMember, setSelectedMember] = useState<UserSearchDto | null>(null);
 
   const [totalTransferStr, setTotalTransferStr] = useState('');
+  // Transaction date defaults to today; the picker lets the user backdate it
+  // (e.g. recording a transfer made earlier). Future dates are not allowed.
+  const [transactionDate, setTransactionDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [allocations, setAllocations] = useState<Record<string, string>>({});
   const [attachedFiles, setAttachedFiles] = useState<DocumentPicker.DocumentPickerAsset[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -254,7 +258,7 @@ export default function SplitPaymentScreen() {
         amount: totalTransfer,
         requestAmounts,
         beneficiaryId: paymentTarget === 'member' && selectedMember ? selectedMember.id : undefined,
-        transactionDate: new Date().toISOString(),
+        transactionDate: new Date(`${transactionDate}T00:00:00.000Z`).toISOString(),
         receipts: attachedFiles.map((file) => ({
           id: file.uri,
           name: file.name,
@@ -436,6 +440,25 @@ export default function SplitPaymentScreen() {
               )}
             </View>
 
+            {/* Transaction Date */}
+            <View style={[styles.section, { borderTopWidth: 1, borderColor, paddingTop: 24 }]}>
+              <Text style={styles.sectionLabelCenter}>TRANSACTION DATE</Text>
+              <DatePickerField
+                value={transactionDate}
+                onChange={setTransactionDate}
+                maximumDate={new Date().toISOString().slice(0, 10)}
+                dark={isDark}
+                accent={primary}
+                textPrimary={textPrimary}
+                textSecondary={textSecondary}
+                inputBorder={borderColor}
+                inputBg={inputBg}
+              />
+              <Text style={[styles.dateHint, { color: textSecondary }]}>
+                Defaults to today. Change it if the transfer was made on an earlier date.
+              </Text>
+            </View>
+
             {/* Allocation Progress */}
             <View style={[styles.progressSection, { borderTopWidth: 1, borderColor, backgroundColor: isDark ? '#1E293B' : '#F8FAFC' }]}>
               <View style={styles.progressHeader}>
@@ -601,6 +624,11 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
     textAlign: 'center',
     marginBottom: 8,
+  },
+  dateHint: {
+    fontSize: 12,
+    textAlign: 'center',
+    marginTop: 8,
   },
   toggleRow: {
     flexDirection: 'row',

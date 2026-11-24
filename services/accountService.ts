@@ -59,6 +59,7 @@ export interface AccountDetailDto {
   guarantorConstraint: boolean;
   repaymentThreshold: number;
   selectedGuarantorRoles: string[];
+  maxRepaymentDuration: number;
   isActive: boolean;
 }
 
@@ -102,9 +103,16 @@ export interface LoanProductDto {
   loanId: string;
   loanName: string;
   loanDescription: string;
+  /** Stored per-period fraction (e.g. 0.05 = 5% per period), same as the API. */
   interestRate: number;
+  /** 1 = Fixed, 2 = Reducing */
+  interestType: number;
+  /** 1 = Monthly, 6 = EverySixMonths, 12 = Yearly (months per period) */
+  loanInterestFrequency: number;
   guarantorCount: number;
   processingFee: number;
+  /** Longest tenure in months allowed on this product (0 = uncapped). */
+  maxRepaymentDuration: number;
   guarantorTypes: string[];
 }
 
@@ -179,6 +187,20 @@ export interface DashboardStatsDto {
   totalShares: number;
   activities: ActivityDto[];
   accountSummaries: AccountSummaryDto[];
+}
+
+export type ActivityFeedScope = 'organization' | 'personal';
+
+export interface ActivityFeedItemDto {
+  id: number;
+  activityType: string;
+  details: string;
+  dateCreated: string;
+}
+
+export interface ActivityFeedResultDto {
+  items: ActivityFeedItemDto[];
+  nextCursor?: string | null;
 }
 
 export interface LoanGuarantorRequestDto {
@@ -385,6 +407,29 @@ export const AccountService = {
 
   async getDashboardActivities(): Promise<DashboardStatsDto> {
     return readJson<DashboardStatsDto>(await apiClient.get('/users/activities'));
+  },
+
+  /**
+   * Paged activity feed. Staff may pass scope 'organization' (every row in
+   * the cooperative) or 'personal' (only their own rows); the API ignores an
+   * organization scope from other roles.
+   */
+  async getActivityFeed(params: {
+    scope?: ActivityFeedScope;
+    cursor?: string | null;
+    pageSize?: number;
+  } = {}): Promise<ActivityFeedResultDto> {
+    const query = new URLSearchParams();
+    if (params.scope) query.set('scope', params.scope);
+    if (params.cursor) query.set('cursor', params.cursor);
+    query.set('pageSize', String(params.pageSize ?? 20));
+    const data = await readJson<ActivityFeedResultDto>(
+      await apiClient.get(`/users/activities/feed?${query.toString()}`),
+    );
+    return {
+      items: Array.isArray(data.items) ? data.items : [],
+      nextCursor: data.nextCursor ?? null,
+    };
   },
 
   async getLoanProducts(): Promise<LoanProductDto[]> {

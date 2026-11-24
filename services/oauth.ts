@@ -66,6 +66,35 @@ export function buildAuthorizationUrl(options: {
     return `${config.url}/realms/${config.realm}/protocol/openid-connect/auth?${params.toString()}`;
 }
 
+/**
+ * Keycloak "forgot password" page for this client.
+ *
+ * Opens the realm's `reset-credentials` flow (the same screen as the
+ * "Forgot Password?" link on the Keycloak login page) so a signed-out user
+ * can reset their password via the email link Keycloak sends them.
+ * Requires the realm to have "Forgot password" enabled and an SMTP server
+ * configured; otherwise Keycloak shows an error page.
+ */
+export function buildResetCredentialsUrl(): string {
+    const config = getKeycloakConfig();
+    const params = new URLSearchParams({ client_id: config.clientId });
+    return `${config.url}/realms/${config.realm}/login-actions/reset-credentials?${params.toString()}`;
+}
+
+/**
+ * Authorization URL that forces Keycloak's update-password screen via the
+ * `kc_action=UPDATE_PASSWORD` required action. The user completes the
+ * password change inside Keycloak and is redirected back to `redirectUri`
+ * with an authorization code, exactly like a sign-in.
+ */
+export function buildUpdatePasswordUrl(options: {
+    state: string;
+    codeChallenge: string;
+    redirectUri: string;
+}): string {
+    return `${buildAuthorizationUrl(options)}&kc_action=UPDATE_PASSWORD`;
+}
+
 export interface ExchangedTokens {
     accessToken: string;
     refreshToken: string | null;

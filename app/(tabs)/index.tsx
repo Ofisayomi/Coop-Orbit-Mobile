@@ -337,7 +337,7 @@ const DashboardScreen = () => {
         {/* Recent Activity */}
         <View style={styles.recentActivityHeader}>
           <Text style={[styles.sectionTitle, { color: sectionTitleColor }]}>Recent Activity</Text>
-          <TouchableOpacity onPress={() => router.push('/(tabs)/history')}>
+          <TouchableOpacity onPress={() => router.push('/activity-log')}>
             <Text style={styles.viewAllText}>View All</Text>
           </TouchableOpacity>
         </View>

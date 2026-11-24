@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { SectionInfo } from '@/components/section-info';
 import { useToast } from '@/context/ToastContext';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { getCurrentUserRoles, PRIVILEGED_MEMBER_ROLES } from '@/services/authService';
@@ -390,7 +391,10 @@ const ConfigureAccountsScreen = () => {
   const renderLoanTab = () => (
     <View style={{ gap: 4 }}>
       <View style={[styles.card, { backgroundColor: cardBg }]}>
-        <Text style={[styles.cardTitle, { color: textPrimary }]}>Plan basics</Text>
+        <View style={styles.cardTitleRow}>
+          <Text style={[styles.cardTitle, styles.cardTitleInline, { color: textPrimary }]}>Plan basics</Text>
+          <SectionInfo title="Plan basics" body="Name, loan type and description identify this plan across the organization and are shown to members when they request a loan." iconColor={primary} dark={isDark} />
+        </View>
         <View style={styles.field}>
           <Text style={[styles.label, { color: textPrimary }]}>Plan name *</Text>
           <TextInput
@@ -418,7 +422,10 @@ const ConfigureAccountsScreen = () => {
       </View>
 
       <View style={[styles.card, { backgroundColor: cardBg }]}>
-        <Text style={[styles.cardTitle, { color: textPrimary }]}>Interest & fees</Text>
+        <View style={styles.cardTitleRow}>
+          <Text style={[styles.cardTitle, styles.cardTitleInline, { color: textPrimary }]}>Interest & fees</Text>
+          <SectionInfo title="Interest & fees" body="Rate is a per-period percent: 5 with Monthly means 5% each month. Fixed charges interest on the original principal so installments stay identical; Reducing charges only on what is still owed. The strategy decides when interest is collected: with repayments, upfront at approval, or deducted from disbursement." iconColor={primary} dark={isDark} />
+        </View>
         <Text style={[styles.label, { color: textPrimary }]}>Interest structure</Text>
         <View style={styles.segmentRow}>
           {(['Fixed', 'Reducing'] as const).map((option) => (
@@ -503,7 +510,10 @@ const ConfigureAccountsScreen = () => {
       </View>
 
       <View style={[styles.card, { backgroundColor: cardBg }]}>
-        <Text style={[styles.cardTitle, { color: textPrimary }]}>Eligibility rules</Text>
+        <View style={styles.cardTitleRow}>
+          <Text style={[styles.cardTitle, styles.cardTitleInline, { color: textPrimary }]}>Eligibility rules</Text>
+          <SectionInfo title="Eligibility rules" body="Checked automatically on every loan request: the savings balance required in the linked account, which member types may apply, and whether a member may hold two active loans on this plan. Failed rules reject the request with the reason shown." iconColor={primary} dark={isDark} />
+        </View>
         <Text style={[styles.note, { color: textSecondary, marginBottom: 12 }]}>
           Link savings accounts as dependencies: members must hold the required percentage or amount there to qualify.
         </Text>
@@ -544,7 +554,10 @@ const ConfigureAccountsScreen = () => {
       </View>
 
       <View style={[styles.card, { backgroundColor: cardBg }]}>
-        <Text style={[styles.cardTitle, { color: textPrimary }]}>Guarantor rules</Text>
+        <View style={styles.cardTitleRow}>
+          <Text style={[styles.cardTitle, styles.cardTitleInline, { color: textPrimary }]}>Guarantor rules</Text>
+          <SectionInfo title="Guarantor rules" body="How many guarantors each request needs, which member types qualify, and — when the repayment rule is on — how much of their own active loan a guarantor must already have repaid." iconColor={primary} dark={isDark} />
+        </View>
         <Chips label="Qualified guarantors *" options={MEMBER_CATEGORIES} selected={guarantorRoles} onToggle={toggleGuarantorRole} {...chipsProps} />
         <ToggleRow
           title="Active loan repayment rule"
@@ -579,9 +592,12 @@ const ConfigureAccountsScreen = () => {
   const renderSavingsTab = (kind: 'savings' | 'engagement') => (
     <View style={{ gap: 4 }}>
       <View style={[styles.card, { backgroundColor: cardBg }]}>
-        <Text style={[styles.cardTitle, { color: textPrimary }]}>
-          {kind === 'savings' ? 'Savings account settings' : 'Engagement account settings'}
-        </Text>
+        <View style={styles.cardTitleRow}>
+          <Text style={[styles.cardTitle, styles.cardTitleInline, { color: textPrimary }]}>
+            {kind === 'savings' ? 'Savings account settings' : 'Engagement account settings'}
+          </Text>
+          <SectionInfo title={kind === 'savings' ? 'Savings account settings' : 'Engagement account settings'} body="Savings and engagement accounts hold member balances and can be linked as dependencies of loan plans, so members must save there before they qualify. The rate set here is the return members earn on these balances." iconColor={primary} dark={isDark} />
+        </View>
         <Text style={[styles.note, { color: textSecondary, marginBottom: 12 }]}>
           {kind === 'savings'
             ? 'Member deposits are broken down into internal accounts by type.'
@@ -772,6 +788,16 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
     marginBottom: 12,
+  },
+  cardTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginBottom: 12,
+  },
+  cardTitleInline: {
+    marginBottom: 0,
+    flexShrink: 1,
   },
   field: {
     marginBottom: 12,

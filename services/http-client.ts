@@ -1,10 +1,38 @@
 import { router } from 'expo-router';
+import { Platform } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
 
 import { AuthError, fetchWithTimeout, getValidAccessToken, logout } from './authService';
+import { getOrCreateDeviceId } from './device';
 import { showGlobalToast } from '@/context/ToastContext';
 
 /** API calls time out instead of hanging forever on a dead connection. */
 const API_TIMEOUT_MS = 30000;
+
+/** Backend device-binding rejection codes (see DeviceBindingMiddleware). */
+const DEVICE_REJECTION_CODES = ['device_unrecognized', 'device_id_required'];
+
+let cachedDeviceId: string | null = null;
+
+async function getDeviceIdHeader(): Promise<string> {
+    if (!cachedDeviceId) {
+        cachedDeviceId = await getOrCreateDeviceId();
+    }
+    return cachedDeviceId;
+}
+
+/** Sniff a 401 body for a device-binding rejection without breaking retries. */
+async function readDeviceRejectionCode(response: Response): Promise<string | null> {
+    try {
+        const json = (await response.json()) as { code?: unknown };
+        if (typeof json.code === 'string' && DEVICE_REJECTION_CODES.includes(json.code)) {
+            return json.code;
+        }
+    } catch {
+        // Not a device rejection (or unreadable body) - fall through.
+    }
+    return null;
+}
 
 type RequestInterceptor = (config: RequestInit & { url: string }) => Promise<RequestInit & { url: string }>;
 type ResponseInterceptor = (response: Response, config: RequestInit & { url: string }) => Promise<Response>;
@@ -25,10 +53,12 @@ class ApiClient {
 
     private async getAuthHeaders(): Promise<Record<string, string>> {
         try {
-            const token = await getValidAccessToken();
+            const [token, deviceId] = await Promise.all([getValidAccessToken(), getDeviceIdHeader()]);
             return {
                 Authorization: `Bearer ${token}`,
                 'Content-Type': 'application/json',
+                'X-Device-Id': deviceId,
+                'X-Device-Platform': Platform.OS,
             };
         } catch (error) {
             if (error instanceof AuthError && error.kind === 'network') {
@@ -44,6 +74,35 @@ class ApiClient {
             await this.handleAuthFailure(message);
             throw error instanceof AuthError ? error : new AuthError('no-session', message);
         }
+    }
+
+    /**
+     * Forced password re-login: the backend rejected this device. Wipe the
+     * session and the push-registration cache (bound to the previous trust),
+     * turn off the biometric shortcut, and send the user to manual sign-in.
+     */
+    private async handleDeviceRejection(code: string): Promise<void> {
+        const message =
+            code === 'device_id_required'
+                ? 'Please update the app and sign in again.'
+                : 'This device is not recognized. Please sign in with your username and password.';
+        try {
+            await logout();
+        } catch {
+            console.log('Logout during device rejection needed no server call.');
+        }
+        try {
+            // Owned by services/expo-notification.ts: drop the stale trust record.
+            await SecureStore.deleteItemAsync('push_registration');
+            await SecureStore.setItemAsync('biometrics_enabled', 'false');
+        } catch {
+            // Best effort; the logout above already cleared the session.
+        }
+        showGlobalToast(message, 'error');
+        router.replace({
+            pathname: '/login',
+            params: { error: message },
+        });
     }
 
     private async handleAuthFailure(errorMessage = 'Session expired. Please sign in with your credentials.'): Promise<void> {
@@ -90,17 +149,28 @@ class ApiClient {
 
             // If we get 401, try one more time with a fresh token
             if (response.status === 401) {
+                // Device binding rejects before any refresh: a new device must
+                // re-login with username and password, not silently refresh.
+                const deviceCode = await readDeviceRejectionCode(response);
+                if (deviceCode) {
+                    await this.handleDeviceRejection(deviceCode);
+                    throw new AuthError('no-session', 'Unrecognized device. Please sign in again.');
+                }
+
                 console.warn('Got 401, attempting token refresh and retry...');
                 try {
                     // Single-flight: concurrent 401s share one Keycloak refresh.
                     const { refreshAccessToken } = await import('./authService');
                     const newToken = await refreshAccessToken();
+                    const deviceId = await getDeviceIdHeader();
 
                     const retryConfig: RequestInit = {
                         ...options,
                         headers: {
                             'Content-Type': 'application/json',
                             Authorization: `Bearer ${newToken}`,
+                            'X-Device-Id': deviceId,
+                            'X-Device-Platform': Platform.OS,
                             ...(options.headers || {}),
                         },
                     };
@@ -108,6 +178,11 @@ class ApiClient {
                     const retryResponse = await fetchWithTimeout(fullUrl, retryConfig, API_TIMEOUT_MS);
 
                     if (retryResponse.status === 401) {
+                        const retryDeviceCode = await readDeviceRejectionCode(retryResponse);
+                        if (retryDeviceCode) {
+                            await this.handleDeviceRejection(retryDeviceCode);
+                            throw new AuthError('no-session', 'Unrecognized device. Please sign in again.');
+                        }
                         // Still 401 after refresh, auth has fully failed
                         await this.handleAuthFailure('Authentication expired. Please sign in again.');
                         throw new AuthError('refresh-rejected', 'Authentication expired. Please sign in again.');

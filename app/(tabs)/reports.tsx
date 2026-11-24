@@ -3,6 +3,7 @@ import { Stack } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   RefreshControl,
   ScrollView,
   Share,
@@ -13,22 +14,28 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { DatePickerField } from '@/components/date-picker-field';
 import { useAppTheme } from '@/context/ThemeContext';
 import {
   getCurrentReportUser,
   ReportService,
+  type ReportExportFormat,
   type ReportSummary,
 } from '@/services/report-service';
 
 type ScopeView = 'organization' | 'personal';
-type PeriodKey = '30d' | 'month' | '6m' | '12m';
+type PeriodKey = '30d' | 'month' | '6m' | '12m' | 'custom';
 
 const PERIODS: { key: PeriodKey; label: string }[] = [
   { key: '30d', label: '30 days' },
   { key: 'month', label: 'This month' },
   { key: '6m', label: '6 months' },
   { key: '12m', label: '12 months' },
+  { key: 'custom', label: 'Custom' },
 ];
+
+/** Maximum report range, mirroring the API's 24-month cap (366 days x 2). */
+const MAX_RANGE_MS = 366 * 2 * 24 * 3600 * 1000;
 
 function periodRange(key: PeriodKey): { from: string; to: string } {
   const to = new Date();
@@ -66,28 +73,56 @@ export default function ReportsScreen() {
   const [selectedMember, setSelectedMember] = useState<{ id: string; name: string } | null>(null);
   const [scopeView, setScopeView] = useState<ScopeView>('organization');
   const [period, setPeriod] = useState<PeriodKey>('6m');
+  const [customFrom, setCustomFrom] = useState('');
+  const [customTo, setCustomTo] = useState('');
   const [report, setReport] = useState<ReportSummary | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isReloading, setIsReloading] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<ReportExportFormat | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const effectiveScopeView: ScopeView = canViewOrganization ? scopeView : 'personal';
   const isOrganizationScope = report?.scope === 'Organization';
 
+  /** Active date range. Null when the custom inputs are missing or invalid. */
+  const resolveRange = useCallback((): { from: string; to: string } | null => {
+    if (period !== 'custom') return periodRange(period);
+    // The calendar picker only emits valid YYYY-MM-DD dates; still guard
+    // emptiness, order and the API's 24-month cap.
+    if (!customFrom || !customTo) return null;
+    const fromDate = new Date(`${customFrom}T00:00:00.000Z`);
+    const toDate = new Date(`${customTo}T23:59:59.999Z`);
+    if (Number.isNaN(fromDate.getTime()) || Number.isNaN(toDate.getTime())) return null;
+    if (fromDate > toDate) return null;
+    if (toDate.getTime() - fromDate.getTime() > MAX_RANGE_MS) return null;
+    return { from: fromDate.toISOString(), to: toDate.toISOString() };
+  }, [period, customFrom, customTo]);
+
+  const resolveMemberId = useCallback((): string | undefined => {
+    // Non-privileged roles never send a member id: the API forces their own id anyway.
+    // A member tapped in Top members narrows an organization report to that member.
+    return canViewOrganization
+      ? (selectedMember?.id ?? (effectiveScopeView === 'personal' && userId ? userId : undefined))
+      : undefined;
+  }, [canViewOrganization, effectiveScopeView, selectedMember, userId]);
+
   const loadReport = useCallback(async () => {
+    const range = resolveRange();
+    if (!range) {
+      setIsLoading(false);
+      setIsReloading(false);
+      setIsRefreshing(false);
+      setError('Pick both From and To dates, From not after To (max 24 months).');
+      return;
+    }
     setError(null);
     setIsReloading(true);
     try {
-      const { from, to } = periodRange(period);
       const data = await ReportService.getReportSummary({
-        from,
-        to,
-        // Non-privileged roles never send a member id: the API forces their own id anyway.
-        // A member tapped in Top members narrows an organization report to that member.
-        memberId: canViewOrganization
-          ? (selectedMember?.id ?? (effectiveScopeView === 'personal' && userId ? userId : undefined))
-          : undefined,
+        from: range.from,
+        to: range.to,
+        memberId: resolveMemberId(),
       });
       setReport(data);
     } catch {
@@ -98,7 +133,37 @@ export default function ReportsScreen() {
       setIsReloading(false);
       setIsRefreshing(false);
     }
-  }, [canViewOrganization, effectiveScopeView, period, selectedMember, userId]);
+  }, [resolveRange, resolveMemberId]);
+
+  const handleExport = useCallback(async (format: ReportExportFormat) => {
+    const range = resolveRange();
+    if (!range) {
+      setError('Pick both From and To dates, From not after To (max 24 months).');
+      return;
+    }
+    setExportingFormat(format);
+    try {
+      const downloaded = await ReportService.downloadReport(
+        {
+          from: range.from,
+          to: range.to,
+          memberId: resolveMemberId(),
+        },
+        format,
+      );
+      const outcome = await ReportService.saveReportToDevice(downloaded);
+      const kind = format === 'pdf' ? 'PDF report' : 'Excel report';
+      Alert.alert(
+        'Report exported',
+        outcome === 'saved' ? `Saved as ${downloaded.fileName}.` : `Choose where to keep your ${kind}.`,
+      );
+    } catch {
+      // Keep any report already on screen; the banner explains the failed export.
+      setError('Unable to export your report. Check your connection and try again.');
+    } finally {
+      setExportingFormat(null);
+    }
+  }, [resolveRange, resolveMemberId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -218,6 +283,13 @@ export default function ReportsScreen() {
             : "Your cooperative's performance at a glance."}
         </Text>
 
+        {report?.memberName ? (
+          <Text style={[styles.roleNote, { color: textSecondary }]}>
+            Member: {report.memberName}
+            {report.memberMembershipId ? ` (${report.memberMembershipId})` : ''}
+          </Text>
+        ) : null}
+
         <View
           style={[
             styles.scopeBadge,
@@ -284,6 +356,44 @@ export default function ReportsScreen() {
             </TouchableOpacity>
           ))}
         </ScrollView>
+
+        {period === 'custom' && (
+          <View style={[styles.customRange, { backgroundColor: cardBg, borderColor: border }]}>
+            <View style={styles.customField}>
+              <DatePickerField
+                label="From"
+                value={customFrom}
+                onChange={setCustomFrom}
+                dark={isDark}
+                accent={primary}
+                textPrimary={textPrimary}
+                textSecondary={textSecondary}
+                inputBorder={border}
+                inputBg={cardBg}
+              />
+            </View>
+            <View style={styles.customField}>
+              <DatePickerField
+                label="To"
+                value={customTo}
+                onChange={setCustomTo}
+                dark={isDark}
+                accent={primary}
+                textPrimary={textPrimary}
+                textSecondary={textSecondary}
+                inputBorder={border}
+                inputBg={cardBg}
+              />
+            </View>
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel="Apply custom date range"
+              onPress={() => void loadReport()}
+              style={[styles.customApply, { backgroundColor: primary }]}>
+              <Text style={styles.customApplyText}>Apply</Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
         {isReloading && !isLoading ? (
           <View style={styles.reloading}>
@@ -447,6 +557,34 @@ export default function ReportsScreen() {
             </View>
 
             <TouchableOpacity
+              style={[styles.exportButton, { backgroundColor: cardBg, borderColor: border }]}
+              onPress={() => void handleExport('excel')}
+              disabled={exportingFormat !== null}>
+              {exportingFormat === 'excel' ? (
+                <ActivityIndicator size="small" color={isDark ? '#7AA2FF' : primary} />
+              ) : (
+                <Ionicons name="download-outline" size={18} color={isDark ? '#7AA2FF' : primary} />
+              )}
+              <Text style={[styles.exportButtonText, { color: isDark ? '#7AA2FF' : primary }]}>
+                {exportingFormat === 'excel' ? 'Exporting…' : 'Export Excel'}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[styles.exportButton, { backgroundColor: cardBg, borderColor: border }]}
+              onPress={() => void handleExport('pdf')}
+              disabled={exportingFormat !== null}>
+              {exportingFormat === 'pdf' ? (
+                <ActivityIndicator size="small" color={isDark ? '#7AA2FF' : primary} />
+              ) : (
+                <Ionicons name="document-text-outline" size={18} color={isDark ? '#7AA2FF' : primary} />
+              )}
+              <Text style={[styles.exportButtonText, { color: isDark ? '#7AA2FF' : primary }]}>
+                {exportingFormat === 'pdf' ? 'Exporting…' : 'Export PDF'}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
               style={[styles.shareButton, { backgroundColor: primary }]}
               onPress={() => void handleShare()}>
               <Ionicons name="share-outline" size={18} color="#FFFFFF" />
@@ -501,4 +639,10 @@ const styles = StyleSheet.create({
   selectedMemberBar: { flexDirection: 'row', alignItems: 'center', gap: 10, borderWidth: 1, borderRadius: 12, padding: 14, marginTop: 14 },
   shareButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14, borderRadius: 12, marginTop: 18 },
   shareButtonText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  exportButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 14, borderRadius: 12, marginTop: 18, borderWidth: 1 },
+  exportButtonText: { fontSize: 14, fontWeight: '700' },
+  customRange: { flexDirection: 'row', alignItems: 'flex-end', gap: 10, borderWidth: 1, borderRadius: 12, padding: 12, marginBottom: 16 },
+  customField: { flex: 1, gap: 4 },
+  customApply: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: 8 },
+  customApplyText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
 });

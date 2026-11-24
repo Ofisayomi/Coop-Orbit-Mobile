@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { DatePickerField } from '@/components/date-picker-field';
 import { useToast } from '@/context/ToastContext';
 import { useAppPalette } from '@/hooks/use-app-palette';
 import { AccountService, type LoanProductDto } from '@/services/accountService';
@@ -92,7 +93,8 @@ const RequestLoanScreen = () => {
   const [guarantorError, setGuarantorError] = useState<string | null>(null);
   const [showFeeConsent, setShowFeeConsent] = useState(false);
   const [feeAccepted, setFeeAccepted] = useState(false);
-  const repaymentDuration = [12]; // in months
+
+  const STANDARD_DURATIONS = useMemo(() => [3, 6, 9, 12, 18, 24], []);
 
   // Theme colors (centralized in constants/app-theme.ts via useAppPalette)
   const bg = colors.bg;
@@ -107,19 +109,52 @@ const RequestLoanScreen = () => {
   const repaymentSources = ['Bank Transfer', 'Mobile Money', 'Cash'];
   const selectedLoanProduct = useMemo(() => loanProducts.find((product) => product.loanId === loanType), [loanProducts, loanType]);
 
+  // Tenure choices honour the product's configured cap (0 = uncapped).
+  // The API re-checks the cap server-side; this keeps the picker honest.
+  const durationOptions = useMemo(() => {
+    const cap = selectedLoanProduct?.maxRepaymentDuration ?? 0;
+    if (!selectedLoanProduct || cap <= 0) return STANDARD_DURATIONS;
+    const allowed = STANDARD_DURATIONS.filter((months) => months <= cap);
+    return allowed.length > 0 ? allowed : [cap];
+  }, [STANDARD_DURATIONS, selectedLoanProduct]);
+
+  useEffect(() => {
+    if (!durationOptions.includes(Number(duration))) {
+      setDuration(String(durationOptions[durationOptions.length - 1]));
+    }
+  }, [durationOptions, duration]);
+
   const selectedGuarantorsCount = guarantors.filter((g) => g.selected).length;
 
-  // Loan calculation logic matching web
+  // Estimate using the same math as the API: flat total on the original
+  // principal for Fixed products, annuity on the declining balance for
+  // Reducing products. The stored rate is the per-period fraction and the
+  // frequency sets how many periods make a year.
   const { monthlyPayment, totalInterest, totalRepayment } = useMemo(() => {
     const principal = Number(amount) || 0;
     const months = Number(duration) || 0;
-    const rate = (selectedLoanProduct?.interestRate ?? 0) * 100;
-
     if (principal <= 0 || months <= 0) {
       return { monthlyPayment: 0, totalInterest: 0, totalRepayment: 0 };
     }
 
-    const totalInterestValue = (principal * rate * months) / (100 * 12);
+    const storedFraction = selectedLoanProduct?.interestRate ?? 0;
+    const monthsPerPeriod = selectedLoanProduct?.loanInterestFrequency ?? 1;
+    const periodsPerYear = monthsPerPeriod > 0 ? 12 / monthsPerPeriod : 12;
+    const annualizedRate = storedFraction * periodsPerYear;
+
+    let totalInterestValue: number;
+    if ((selectedLoanProduct?.interestType ?? 1) === 2) {
+      const monthlyRate = annualizedRate / 12;
+      if (monthlyRate <= 0) {
+        totalInterestValue = 0;
+      } else {
+        const factor = Math.pow(1 + monthlyRate, months);
+        totalInterestValue = ((principal * monthlyRate * factor) / (factor - 1)) * months - principal;
+      }
+    } else {
+      totalInterestValue = principal * annualizedRate * (months / 12);
+    }
+
     const totalRepaymentValue = principal + totalInterestValue;
     const monthlyPaymentValue = totalRepaymentValue / months;
 
@@ -197,12 +232,22 @@ const RequestLoanScreen = () => {
       showToast('Select a loan product, enter a valid amount, and describe the loan purpose.', 'warning');
       return;
     }
+    const requestedMonths = Number(duration);
+    const productCap = selectedLoanProduct.maxRepaymentDuration ?? 0;
+    if (!Number.isFinite(requestedMonths) || requestedMonths <= 0) {
+      showToast('Select a repayment duration.', 'warning');
+      return;
+    }
+    if (productCap > 0 && requestedMonths > productCap) {
+      showToast(`The longest tenure allowed on this loan product is ${productCap} months.`, 'warning');
+      return;
+    }
     if (selectedGuarantorsCount !== requiredGuarantors) {
       showToast(`Select exactly ${requiredGuarantors} guarantor${requiredGuarantors === 1 ? '' : 's'} for this loan product.`, 'warning');
       return;
     }
-    if (Number.isNaN(Date.parse(startDate))) {
-      showToast('Enter the preferred start date as YYYY-MM-DD.', 'warning');
+    if (!startDate || Number.isNaN(Date.parse(startDate))) {
+      showToast('Please pick a preferred start date.', 'warning');
       return;
     }
 
@@ -339,7 +384,7 @@ const RequestLoanScreen = () => {
                 <Text style={[styles.durationValue, { color: primary }]}>{duration} Months</Text>
               </View>
               <View style={styles.sliderContainer}>
-                {repaymentDuration.map((month) => (
+                {durationOptions.map((month) => (
                   <TouchableOpacity
                     key={month}
                     style={[styles.sliderButton, duration === String(month) && { backgroundColor: primary }]}
@@ -356,17 +401,25 @@ const RequestLoanScreen = () => {
                   </TouchableOpacity>
                 ))}
               </View>
+              {(selectedLoanProduct?.maxRepaymentDuration ?? 0) > 0 && (
+                <Text style={[styles.helperText, { color: textSecondary }]}>
+                  Up to {selectedLoanProduct?.maxRepaymentDuration} months allowed on this product.
+                </Text>
+              )}
             </View>
 
             {/* Preferred Start Date */}
             <View style={styles.formGroup}>
               <Text style={[styles.label, { color: textPrimary }]}>Preferred Start Date</Text>
-              <TextInput
-                style={[styles.textInput, { backgroundColor: inputBg, borderColor: inputBorder, color: textPrimary }]}
-                placeholder="YYYY-MM-DD"
-                placeholderTextColor={textSecondary}
+              <DatePickerField
                 value={startDate}
-                onChangeText={setStartDate}
+                onChange={setStartDate}
+                dark={isDark}
+                accent={primary}
+                textPrimary={textPrimary}
+                textSecondary={textSecondary}
+                inputBorder={inputBorder}
+                inputBg={inputBg}
               />
             </View>
 

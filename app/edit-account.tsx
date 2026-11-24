@@ -51,6 +51,7 @@ export default function EditAccountScreen() {
   const [interestFrequency, setInterestFrequency] = useState('1');
   const [interestStrategy, setInterestStrategy] = useState<'distributed' | 'upfront' | 'deducted'>('distributed');
   const [maxGuarantors, setMaxGuarantors] = useState('');
+  const [maxDuration, setMaxDuration] = useState('12');
   const [processingFee, setProcessingFee] = useState('');
   const [requiredPercentage, setRequiredPercentage] = useState('');
   const [linkedPercentageAccount, setLinkedPercentageAccount] = useState('');
@@ -85,6 +86,7 @@ export default function EditAccountScreen() {
           loaded.interestStrategy === 1 ? 'upfront' : loaded.interestStrategy === 3 ? 'deducted' : 'distributed'
         );
         setMaxGuarantors(String(loaded.guarantorCount));
+        setMaxDuration(String(loaded.maxRepaymentDuration > 0 ? loaded.maxRepaymentDuration : 12));
         setProcessingFee(String(loaded.processingFee));
         setRequiredPercentage(loaded.requiredPercentage > 0 ? String(loaded.requiredPercentage) : '');
         setLinkedPercentageAccount(loaded.linkedPercentageAccount ?? '');
@@ -151,6 +153,11 @@ export default function EditAccountScreen() {
         showToast('Reducing-balance loans only support the distributed strategy.', 'warning');
         return;
       }
+      const tenureCap = maxDuration.trim() === '' ? 0 : Number(maxDuration);
+      if (!Number.isFinite(tenureCap) || tenureCap < 0) {
+        showToast('Enter a valid maximum repayment duration in months (blank = no cap).', 'warning');
+        return;
+      }
     }
 
     setIsSubmitting(true);
@@ -163,7 +170,7 @@ export default function EditAccountScreen() {
         interestStrategy: interestStrategy === 'upfront' ? 1 : interestStrategy === 'deducted' ? 3 : 2,
         processingFee: Number(processingFee) || 0,
         guarantorCount: Math.trunc(Number(maxGuarantors)) || 0,
-        maxRepaymentDuration: 12,
+        maxRepaymentDuration: Math.trunc(Number(maxDuration)) || 0,
         requiredAmount: reqAmt,
         ...(linkedAmountAccount ? { linkedAmountAccount } : {}),
         ...(linkedPercentageAccount ? { linkedPercentageAccount } : {}),
@@ -312,6 +319,15 @@ export default function EditAccountScreen() {
                     value={processingFee} onChangeText={setProcessingFee} keyboardType="numeric"
                     placeholderTextColor={textSecondary}
                   />
+                </View>
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: textPrimary }]}>Max repayment duration (months)</Text>
+                  <TextInput
+                    style={[styles.input, { backgroundColor: inputBg, borderColor: inputBorder, color: textPrimary }]}
+                    value={maxDuration} onChangeText={setMaxDuration} keyboardType="numeric"
+                    placeholder="12" placeholderTextColor={textSecondary}
+                  />
+                  <Text style={[styles.hint, { color: textSecondary }]}>Longest tenure members may request. Blank or 0 means no cap.</Text>
                 </View>
                 <Text style={[styles.label, { color: textPrimary }]}>Interest payment strategy</Text>
                 <View style={styles.strategyRow}>

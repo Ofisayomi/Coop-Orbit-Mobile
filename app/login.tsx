@@ -36,6 +36,7 @@ import {
 import { consumePendingNotificationRoute, registerDeviceTokenWithBackend } from '@/services/expo-notification';
 import {
   buildAuthorizationUrl,
+  buildResetCredentialsUrl,
   clearOAuthSession,
   exchangeCodeForTokens,
   generatePKCE,
@@ -439,6 +440,23 @@ const LoginScreen = () => {
     await performFingerprintLogin();
   };
 
+  // Forgot password: open Keycloak's reset-credentials page in the system
+  // browser so a user who can't sign in can reset via the email link
+  // Keycloak sends them. The system browser is used (not the login WebView)
+  // because the reset email link opens outside the app.
+  const onForgotPassword = async () => {
+    try {
+      const resetUrl = buildResetCredentialsUrl();
+      await WebBrowser.openBrowserAsync(resetUrl);
+    } catch (error) {
+      console.error('Forgot password error:', error);
+      showToast(
+        error instanceof AuthError ? error.message : 'Could not open the password reset page. Please try again.',
+        'error',
+      );
+    }
+  };
+
   const logoSource = colorScheme === 'dark'
     ? require('@/assets/images/splash.png')
     : require('@/assets/images/logo_light.png');
@@ -486,6 +504,12 @@ const LoginScreen = () => {
             ) : (
               <Text style={styles.signInButtonText}>Sign In</Text>
             )}
+          </TouchableOpacity>
+
+          <TouchableOpacity style={styles.forgotPasswordContainer} onPress={onForgotPassword} disabled={loading}>
+            <Text style={[styles.forgotPasswordText, { color: colorScheme === 'dark' ? '#90CDF4' : '#173581' }]}>
+              Forgot password?
+            </Text>
           </TouchableOpacity>
 
           <View style={styles.legalNoticeContainer}>
@@ -664,6 +688,16 @@ const styles = StyleSheet.create({
     color: '#fff',
     fontSize: 18,
     fontWeight: '600',
+  },
+  forgotPasswordContainer: {
+    alignItems: 'center',
+    paddingVertical: 8,
+    marginBottom: 12,
+  },
+  forgotPasswordText: {
+    fontSize: 15,
+    fontWeight: '600',
+    textDecorationLine: 'underline',
   },
   webViewHeader: {
     flexDirection: 'row',

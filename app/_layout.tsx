@@ -29,6 +29,7 @@ function RootLayoutNav() {
       <Stack initialRouteName="login">
         <Stack.Screen name="index" options={{ headerShown: false, title: SecureStore.getItem('org_name') ?? '' }} />
         <Stack.Screen name="login" options={{ headerShown: false, title: SecureStore.getItem('org_name') ?? '' }} />
+        <Stack.Screen name="change-password" options={{ headerShown: false }} />
         <Stack.Screen name="setup-pin" options={{ headerShown: false }} />
         <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
         <Stack.Screen name="make-payment" options={{ headerShown: false }} />

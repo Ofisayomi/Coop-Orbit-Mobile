@@ -145,8 +145,7 @@ export default function SettingsScreen() {
     };
 
     const onChangePassword = () => {
-        // Navigate to a change password screen or show a modal
-        showToast('This would open the change password flow.', 'info');
+        router.push('/change-password');
     };
 
     const onLogout = () => {

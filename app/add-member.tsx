@@ -18,6 +18,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
+import { DatePickerField } from '@/components/date-picker-field';
 import { useAppPalette } from '@/hooks/use-app-palette';
 import { useToast } from '@/context/ToastContext';
 import { AccountService } from '@/services/accountService';
@@ -116,7 +117,7 @@ function validateForm(form: MemberForm): string | null {
 
 const AddMemberScreen = () => {
   const router = useRouter();
-  const { colors, common } = useAppPalette();
+  const { colors, common, isDark } = useAppPalette();
   const { showToast } = useToast();
 
   const [form, setForm] = useState<MemberForm>(initialForm());
@@ -421,7 +422,20 @@ const AddMemberScreen = () => {
                 {renderInput('Phone Number *', 'phoneNumber', 'Enter phone number', { keyboardType: 'phone-pad' })}
                 {renderInput('Address *', 'address', 'Enter home address')}
                 {renderOptions('Gender *', 'gender', GENDERS)}
-                {renderInput('Date of Birth * (YYYY-MM-DD)', 'dateOfBirth', 'e.g. 1990-05-14', { autoCapitalize: 'none' })}
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: textPrimary }]}>Date of Birth *</Text>
+                  <DatePickerField
+                    value={form.dateOfBirth}
+                    onChange={(value) => setField('dateOfBirth', value)}
+                    maximumDate={new Date().toISOString().slice(0, 10)}
+                    dark={isDark}
+                    accent={primary}
+                    textPrimary={textPrimary}
+                    textSecondary={textSecondary}
+                    inputBorder={inputBorder}
+                    inputBg={inputBg}
+                  />
+                </View>
                 {renderInput('Occupation *', 'occupation', 'Enter occupation')}
               </View>
 
