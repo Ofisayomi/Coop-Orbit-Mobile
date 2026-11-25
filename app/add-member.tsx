@@ -52,7 +52,6 @@ interface MemberForm {
   accountNumber: string;
   bankName: string;
   role: string;
-  password: string;
   nextOfKinName: string;
   nextOfKinPhone: string;
   nextOfKinEmail: string;
@@ -77,7 +76,6 @@ const initialForm = (membershipTypeDefault = 'Regular'): MemberForm => ({
   accountNumber: '',
   bankName: '',
   role: 'Member',
-  password: '',
   nextOfKinName: '',
   nextOfKinPhone: '',
   nextOfKinEmail: '',
@@ -108,7 +106,6 @@ function validateForm(form: MemberForm): string | null {
   if (form.bvn.trim() && !isDigits(form.bvn.trim())) return 'BVN must be only digits';
   if (form.accountNumber.trim() && !isDigits(form.accountNumber.trim())) return 'Account number must be only digits';
   if (!form.role) return 'Member role is required';
-  if (!form.password || form.password.length < 8) return 'Password must be at least 8 characters long';
   if (!form.nextOfKinName.trim()) return 'Next of kin name is required';
   if (!form.nextOfKinPhone.trim()) return 'Next of kin phone number is required';
   if (form.nextOfKinEmail.trim() && !isEmail(form.nextOfKinEmail.trim())) return 'Invalid next of kin email';
@@ -191,14 +188,9 @@ const AddMemberScreen = () => {
   }, []);
 
   const setField = (key: keyof MemberForm, value: string) => {
-    setForm((prev) => {
-      const next = { ...prev, [key]: value };
-      // Mirror web: suggest a default password from the first name until edited.
-      if (key === 'firstName') {
-        next.password = value ? `${value}@1234` : '';
-      }
-      return next;
-    });
+    // Keycloak sends an onboarding email so new members set their own password;
+    // no password is collected here.
+    setForm((prev) => ({ ...prev, [key]: value }));
   };
 
   const handlePickPhoto = async () => {
@@ -228,7 +220,6 @@ const AddMemberScreen = () => {
       const dob = new Date(`${form.dateOfBirth.trim()}T00:00:00`);
       await AccountService.createMember({
         userName: form.username.trim(),
-        password: form.password,
         firstName: form.firstName.trim(),
         lastName: form.lastName.trim(),
         email: form.email.trim(),
@@ -444,7 +435,9 @@ const AddMemberScreen = () => {
                 {renderOptions('Membership Type *', 'membershipType', MEMBERSHIP_TYPES)}
                 {renderOptions('Status *', 'status', STATUSES)}
                 {renderOptions('Role *', 'role', ROLES)}
-                {renderInput('Password * (min 8 characters)', 'password', 'Auto-suggested, editable', { autoCapitalize: 'none' })}
+                <Text style={[styles.hint, { color: textSecondary }]}>
+                  Keycloak sends the new member an onboarding email to set up their account and password.
+                </Text>
               </View>
 
               <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor: tableBorder }]}>
@@ -575,6 +568,11 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     fontSize: 15,
     fontWeight: '600',
+  },
+  hint: {
+    fontSize: 12,
+    marginTop: 8,
+    lineHeight: 18,
   },
   photoRow: {
     flexDirection: 'row',

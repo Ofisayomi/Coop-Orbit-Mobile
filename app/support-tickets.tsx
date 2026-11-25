@@ -119,19 +119,17 @@ const SupportTicketsScreen = () => {
 
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: bg }]}>
-      <Stack.Screen
-        options={{
-          headerShown: true,
-          title: isAdmin ? 'Member Support' : 'Help & Support',
-          headerTitleStyle: { fontWeight: 'bold' },
-          headerTintColor: textPrimary,
-          headerStyle: { backgroundColor: bg },
-          headerShadowVisible: false,
-        }}
-      />
+      <Stack.Screen options={{ headerShown: false }} />
 
       <View style={styles.header}>
-        <View>
+        <TouchableOpacity
+          onPress={() => router.back()}
+          style={[styles.headerBack, { borderColor: inputBorder, backgroundColor: cardBg }]}
+          accessibilityLabel="Go back"
+        >
+          <Ionicons name="chevron-back" size={20} color={textPrimary} />
+        </TouchableOpacity>
+        <View style={{ flex: 1 }}>
           <Text style={[styles.title, { color: textPrimary }]}>
             {isAdmin ? 'Member Support' : 'Help & Support'}
           </Text>
@@ -261,12 +259,23 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   header: {
+    flexDirection: 'row',
+    alignItems: 'center',
     paddingHorizontal: 16,
     paddingTop: 8,
     paddingBottom: 4,
+    gap: 12,
+  },
+  headerBack: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   title: {
-    fontSize: 24,
+    fontSize: 22,
     fontWeight: '700',
   },
   subtitle: {

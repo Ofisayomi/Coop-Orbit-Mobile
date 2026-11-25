@@ -6,8 +6,10 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -19,7 +21,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { DatePickerField } from '@/components/date-picker-field';
 import { useToast } from '@/context/ToastContext';
 import { useAppPalette } from '@/hooks/use-app-palette';
-import { AccountService, type AccountDto, type UserSearchDto } from '@/services/accountService';
+import { AccountService, type AccountDto, type OrganizationBankAccountDto, type UserSearchDto } from '@/services/accountService';
 import { AuthError, getValidAccessToken, withExternalActivity } from '@/services/authService';
 
 interface AccessTokenClaims {
@@ -62,7 +64,31 @@ export default function SplitPaymentScreen() {
   const [allocations, setAllocations] = useState<Record<string, string>>({});
   const [attachedFiles, setAttachedFiles] = useState<DocumentPicker.DocumentPickerAsset[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [showBankDetails, setShowBankDetails] = useState(false);
+  const [bankAccounts, setBankAccounts] = useState<OrganizationBankAccountDto[]>([]);
+  const [isLoadingBankAccounts, setIsLoadingBankAccounts] = useState(false);
   const toast = useToast();
+
+  const openBankDetails = async () => {
+    setShowBankDetails(true);
+    setIsLoadingBankAccounts(true);
+    try {
+      setBankAccounts(await AccountService.getOrganizationBankAccounts(false));
+    } catch {
+      setBankAccounts([]);
+      toast.showToast('Unable to load organization bank details', 'error');
+    } finally {
+      setIsLoadingBankAccounts(false);
+    }
+  };
+
+  const copyAccountNumber = async (account: OrganizationBankAccountDto) => {
+    try {
+      await Share.share({ message: account.accountNumber, title: 'Account number' });
+    } catch {
+      toast.showToast('Could not share the account number', 'error');
+    }
+  };
 
   // Theme colors (centralized in constants/app-theme.ts via useAppPalette)
   const bg = colors.bg;
@@ -292,9 +318,17 @@ export default function SplitPaymentScreen() {
 
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
         <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-          <Text style={[styles.subtitle, { color: textSecondary, marginBottom: 20 }]}>
+          <Text style={[styles.subtitle, { color: textSecondary, marginBottom: 12 }]}>
             Distribute a single transfer across your savings, loans, and contributions.
           </Text>
+
+          <TouchableOpacity
+            style={[styles.bankDetailsButton, { borderColor: primary }]}
+            onPress={() => void openBankDetails()}
+          >
+            <Ionicons name="business-outline" size={18} color={primary} />
+            <Text style={[styles.bankDetailsText, { color: primary }]}>View organization bank details</Text>
+          </TouchableOpacity>
 
           <View style={[styles.card, { backgroundColor: cardBg }]}>
             {/* PAYMENT BENEFICIARY - Visible ONLY for Admin & Secretary */}
@@ -581,6 +615,51 @@ export default function SplitPaymentScreen() {
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
+
+      <Modal visible={showBankDetails} transparent animationType="slide" onRequestClose={() => setShowBankDetails(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { backgroundColor: cardBg }]}>
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: textPrimary }]}>Organization Bank Details</Text>
+              <TouchableOpacity onPress={() => setShowBankDetails(false)}>
+                <Ionicons name="close" size={22} color={textSecondary} />
+              </TouchableOpacity>
+            </View>
+            <Text style={[styles.modalHint, { color: textSecondary }]}>
+              Transfer your total amount to any of these accounts, then copy the account number.
+            </Text>
+            {isLoadingBankAccounts ? (
+              <ActivityIndicator style={{ paddingVertical: 24 }} color={primary} />
+            ) : bankAccounts.length === 0 ? (
+              <Text style={[styles.modalEmpty, { color: textSecondary }]}>
+                No bank details available. Please contact your administrator.
+              </Text>
+            ) : (
+              bankAccounts.map((account) => (
+                <View key={account.id} style={[styles.bankRow, { borderColor, backgroundColor: inputBg }]}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.bankName, { color: textPrimary }]}>{account.bankName}</Text>
+                    <Text style={[styles.bankNumber, { color: textPrimary }]} selectable>
+                      {account.accountNumber}
+                    </Text>
+                    {account.description ? (
+                      <Text style={[styles.bankDesc, { color: textSecondary }]}>{account.description}</Text>
+                    ) : null}
+                  </View>
+                  <TouchableOpacity
+                    style={[styles.copyButton, { backgroundColor: primary }]}
+                    onPress={() => void copyAccountNumber(account)}
+                    accessibilityLabel={`Copy ${account.bankName} account number`}
+                  >
+                    <Ionicons name="copy-outline" size={16} color="#FFFFFF" />
+                    <Text style={styles.copyText}>Copy</Text>
+                  </TouchableOpacity>
+                </View>
+              ))
+            )}
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -895,6 +974,88 @@ const styles = StyleSheet.create({
   submitButtonText: {
     color: '#FFFFFF',
     fontSize: 14,
+    fontWeight: '700',
+  },
+  bankDetailsButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    gap: 8,
+    marginBottom: 20,
+  },
+  bankDetailsText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.4)',
+    justifyContent: 'flex-end',
+  },
+  modalCard: {
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 20,
+    paddingBottom: 32,
+    gap: 4,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  modalHint: {
+    fontSize: 12,
+    marginTop: 4,
+    marginBottom: 12,
+  },
+  modalEmpty: {
+    fontSize: 13,
+    textAlign: 'center',
+    paddingVertical: 24,
+  },
+  bankRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 12,
+    gap: 10,
+    marginBottom: 10,
+  },
+  bankName: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  bankNumber: {
+    fontSize: 15,
+    fontWeight: '600',
+    fontFamily: 'monospace',
+    marginTop: 4,
+  },
+  bankDesc: {
+    fontSize: 12,
+    marginTop: 4,
+  },
+  copyButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    gap: 4,
+  },
+  copyText: {
+    color: '#FFFFFF',
+    fontSize: 12,
     fontWeight: '700',
   },
 });

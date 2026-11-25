@@ -301,6 +301,21 @@ export interface OrganizationDto {
   organizationType: string;
 }
 
+export interface OrganizationBankAccountDto {
+  id: string;
+  organizationId: string;
+  bankName: string;
+  accountNumber: string;
+  description?: string | null;
+  isActive: boolean;
+}
+
+export interface OrganizationBankAccountRequest {
+  bankName: string;
+  accountNumber: string;
+  description?: string;
+}
+
 export const AccountService = {
   async getAccounts(memberId?: string, includeAll?: boolean): Promise<AccountDto[]> {
     const query = new URLSearchParams();
@@ -454,7 +469,7 @@ export const AccountService = {
 
   async createMember(payload: {
     userName: string;
-    password: string;
+    password?: string;
     firstName: string;
     lastName: string;
     email: string;
@@ -603,6 +618,58 @@ export const AccountService = {
       body: JSON.stringify({ isActive }),
     });
     if (!response.ok) throw new Error((await response.text()) || 'Unable to update account status');
+    return response.text();
+  },
+
+  async getOrganizationBankAccounts(includeInactive = true): Promise<OrganizationBankAccountDto[]> {
+    const response = await apiClient.get(
+      `/organizations/bank-accounts?includeInactive=${includeInactive ? 'true' : 'false'}`
+    );
+    if (!response.ok) throw new Error((await response.text()) || 'Unable to load bank accounts');
+    return response.json() as Promise<OrganizationBankAccountDto[]>;
+  },
+
+  async createOrganizationBankAccount(payload: OrganizationBankAccountRequest): Promise<OrganizationBankAccountDto> {
+    const response = await apiClient.post('/organizations/bank-accounts', {
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) throw new Error((await response.text()) || 'Unable to add bank account');
+    return response.json() as Promise<OrganizationBankAccountDto>;
+  },
+
+  async updateOrganizationBankAccount(id: string, payload: OrganizationBankAccountRequest): Promise<OrganizationBankAccountDto> {
+    const response = await apiClient.put(`/organizations/bank-accounts/${encodeURIComponent(id)}`, {
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) throw new Error((await response.text()) || 'Unable to update bank account');
+    return response.json() as Promise<OrganizationBankAccountDto>;
+  },
+
+  async setOrganizationBankAccountStatus(id: string, isActive: boolean): Promise<string> {
+    const response = await apiClient.patch(`/organizations/bank-accounts/status/${encodeURIComponent(id)}`, {
+      body: JSON.stringify({ isActive }),
+    });
+    if (!response.ok) throw new Error((await response.text()) || 'Unable to update bank account status');
+    return response.text();
+  },
+
+  async deleteOrganizationBankAccount(id: string): Promise<string> {
+    const response = await apiClient.delete(`/organizations/bank-accounts/${encodeURIComponent(id)}`);
+    if (!response.ok) throw new Error((await response.text()) || 'Unable to delete bank account');
+    return response.text();
+  },
+
+  async updateUserStatus(id: string, isActive: boolean): Promise<string> {
+    const response = await apiClient.patch(`/users/status/${encodeURIComponent(id)}`, {
+      body: JSON.stringify({ isActive }),
+    });
+    if (!response.ok) throw new Error((await response.text()) || 'Unable to update user status');
+    return response.text();
+  },
+
+  async sendPasswordReset(id: string): Promise<string> {
+    const response = await apiClient.post(`/users/${encodeURIComponent(id)}/password-reset`);
+    if (!response.ok) throw new Error((await response.text()) || 'Unable to send password reset email');
     return response.text();
   },
 };

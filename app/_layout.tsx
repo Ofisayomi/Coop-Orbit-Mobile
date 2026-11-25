@@ -44,6 +44,7 @@ function RootLayoutNav() {
         <Stack.Screen name="add-member" options={{ headerShown: false }} />
         <Stack.Screen name="configure-accounts" options={{ headerShown: false }} />
         <Stack.Screen name="manage-accounts" options={{ headerShown: false }} />
+        <Stack.Screen name="bank-accounts" options={{ headerShown: false }} />
         <Stack.Screen name="edit-account" options={{ headerShown: false }} />
         <Stack.Screen name="support-tickets" options={{ headerShown: false }} />
         <Stack.Screen name="create-ticket" options={{ headerShown: false }} />

@@ -343,6 +343,23 @@ export default function SettingsScreen() {
                                 <Ionicons name="chevron-forward" size={20} color={getSubTextColor()} />
                             </TouchableOpacity>
                             <TouchableOpacity
+                                style={[styles.settingRow, { borderBottomColor: getBorderColor(), borderBottomWidth: 1 }]}
+                                onPress={() => router.push('/bank-accounts')}
+                            >
+                                <View style={styles.settingInfo}>
+                                    <View style={[styles.iconContainer, { backgroundColor: isDark ? '#2D3748' : '#EBF8FF' }]}>
+                                        <Ionicons name="business-outline" size={22} color={isDark ? '#90CDF4' : '#173581'} />
+                                    </View>
+                                    <View style={styles.textContainer}>
+                                        <Text style={[styles.settingTitle, { color: getTextColor() }]}>Bank Accounts</Text>
+                                        <Text style={[styles.settingDescription, { color: getSubTextColor() }]}>
+                                            Accounts members pay into, shown on the payment screen
+                                        </Text>
+                                    </View>
+                                </View>
+                                <Ionicons name="chevron-forward" size={20} color={getSubTextColor()} />
+                            </TouchableOpacity>
+                            <TouchableOpacity
                                 style={styles.settingRow}
                                 onPress={() => router.push('/configure-accounts')}
                             >

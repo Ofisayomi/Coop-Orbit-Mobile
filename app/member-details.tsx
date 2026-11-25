@@ -4,6 +4,7 @@ import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -83,6 +84,8 @@ export default function MemberDetailsScreen() {
   const [photoRemoved, setPhotoRemoved] = useState(false);
   const [isPickingPhoto, setIsPickingPhoto] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isUpdatingStatus, setIsUpdatingStatus] = useState(false);
+  const [isResettingPassword, setIsResettingPassword] = useState(false);
   const [remotePhotoUri, setRemotePhotoUri] = useState<string | null>(null);
   const [isLoadingPhoto, setIsLoadingPhoto] = useState(false);
 
@@ -224,6 +227,61 @@ export default function MemberDetailsScreen() {
     } finally {
       setIsSaving(false);
     }
+  };
+
+  const isMemberActive = (member?.status ?? '').toLowerCase() === 'active';
+
+  const handleToggleStatus = () => {
+    if (!member) return;
+    const action = isMemberActive ? 'disable' : 'enable';
+    Alert.alert(
+      `${isMemberActive ? 'Disable' : 'Enable'} account?`,
+      `Are you sure you want to ${action} ${memberDisplayName(member)}'s account?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: isMemberActive ? 'Disable' : 'Enable',
+          style: isMemberActive ? 'destructive' : 'default',
+          onPress: () => void (async () => {
+            setIsUpdatingStatus(true);
+            try {
+              await AccountService.updateUserStatus(member.id, !isMemberActive);
+              showToast(`Account ${isMemberActive ? 'disabled' : 'enabled'} successfully.`, 'success');
+              await fetchDetails();
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Unable to update account status.', 'error');
+            } finally {
+              setIsUpdatingStatus(false);
+            }
+          })(),
+        },
+      ]
+    );
+  };
+
+  const handlePasswordReset = () => {
+    if (!member) return;
+    Alert.alert(
+      'Reset password?',
+      `Send a password reset email to ${memberDisplayName(member)}?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Send',
+          onPress: () => void (async () => {
+            setIsResettingPassword(true);
+            try {
+              await AccountService.sendPasswordReset(member.id);
+              showToast('Password reset email sent.', 'success');
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Unable to send password reset email.', 'error');
+            } finally {
+              setIsResettingPassword(false);
+            }
+          })(),
+        },
+      ]
+    );
   };
 
   // Member photos are served by an authorized endpoint, so download them
@@ -378,6 +436,52 @@ export default function MemberDetailsScreen() {
                       <Ionicons name="create-outline" size={16} color={primary} />
                       <Text style={[styles.editButtonText, { color: primary }]}>Edit Details</Text>
                     </TouchableOpacity>
+                  ) : null}
+                  {canEdit && !editing ? (
+                    <View style={styles.accountActions}>
+                      <TouchableOpacity
+                        style={[
+                          styles.statusButton,
+                          { borderColor: isMemberActive ? colors.danger : '#10B981' },
+                        ]}
+                        onPress={handleToggleStatus}
+                        disabled={isUpdatingStatus}
+                      >
+                        {isUpdatingStatus ? (
+                          <ActivityIndicator size="small" color={isMemberActive ? colors.danger : '#10B981'} />
+                        ) : (
+                          <>
+                            <Ionicons
+                              name={isMemberActive ? 'ban-outline' : 'checkmark-circle-outline'}
+                              size={16}
+                              color={isMemberActive ? colors.danger : '#10B981'}
+                            />
+                            <Text
+                              style={[
+                                styles.statusButtonText,
+                                { color: isMemberActive ? colors.danger : '#10B981' },
+                              ]}
+                            >
+                              {isMemberActive ? 'Disable Account' : 'Enable Account'}
+                            </Text>
+                          </>
+                        )}
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[styles.statusButton, { borderColor: primary }]}
+                        onPress={handlePasswordReset}
+                        disabled={isResettingPassword}
+                      >
+                        {isResettingPassword ? (
+                          <ActivityIndicator size="small" color={primary} />
+                        ) : (
+                          <>
+                            <Ionicons name="key-outline" size={16} color={primary} />
+                            <Text style={[styles.statusButtonText, { color: primary }]}>Reset Password</Text>
+                          </>
+                        )}
+                      </TouchableOpacity>
+                    </View>
                   ) : null}
                 </View>
 
@@ -666,6 +770,26 @@ const styles = StyleSheet.create({
     marginTop: 10,
   },
   editButtonText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  accountActions: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 10,
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+  },
+  statusButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    gap: 6,
+  },
+  statusButtonText: {
     fontSize: 13,
     fontWeight: '600',
   },
