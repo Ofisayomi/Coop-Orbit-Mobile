@@ -235,6 +235,8 @@ export interface LoanRequestDto {
   created: string;
   loanName: string;
   applicantName: string;
+  amountPaid: number;
+  balanceRemaining: number;
 }
 
 export interface PaginatedLoanRequestsResponse {
@@ -265,6 +267,7 @@ export interface LoanDetailDto {
   loanName: string;
   status: string;
   membershipId: string;
+  loanBalance: number;
   membershipType?: string;
   feePaymentStatus?: string;
   processingFee?: number;
@@ -403,6 +406,12 @@ export const AccountService = {
     const response = await apiClient.get(`/loans/${encodeURIComponent(id)}`);
     if (!response.ok) throw new Error('Unable to load loan details');
     return response.json();
+  },
+
+  async updateLoanStatus(id: string, status: number): Promise<string> {
+    const response = await apiClient.patch(`/loans/update/${encodeURIComponent(id)}/${status}`);
+    if (!response.ok) throw new Error((await response.text()) || 'Unable to update loan status');
+    return response.text();
   },
 
   // Base URL already ends in `/api`, so this resolves to

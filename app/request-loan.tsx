@@ -106,7 +106,7 @@ const RequestLoanScreen = () => {
   const primary = colors.primary;
 
   const loanTypes = loanProducts.map((product) => product.loanName);
-  const repaymentSources = ['Bank Transfer', 'Mobile Money', 'Cash'];
+  const repaymentSources = ['Bank Transfer', 'Cash'];
   const selectedLoanProduct = useMemo(() => loanProducts.find((product) => product.loanId === loanType), [loanProducts, loanType]);
 
   // Tenure choices honour the product's configured cap (0 = uncapped).
@@ -294,8 +294,8 @@ const RequestLoanScreen = () => {
       />
 
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
-        <ScrollView 
-          showsVerticalScrollIndicator={false} 
+        <ScrollView
+          showsVerticalScrollIndicator={false}
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
         >
@@ -318,7 +318,7 @@ const RequestLoanScreen = () => {
               <Text style={[styles.label, { color: textPrimary }]}>
                 Loan Product <Text style={{ color: '#EF4444' }}>*</Text>
               </Text>
-              <FloatingDropdown 
+              <FloatingDropdown
                 options={loanTypes}
                 onSelect={selectLoanType}
                 selectedValue={selectedLoanProduct?.loanName ?? ''}
@@ -426,7 +426,7 @@ const RequestLoanScreen = () => {
             {/* Repayment Source */}
             <View style={styles.formGroup}>
               <Text style={[styles.label, { color: textPrimary }]}>Repayment Source</Text>
-              <FloatingDropdown 
+              <FloatingDropdown
                 options={repaymentSources}
                 onSelect={setRepaymentSource}
                 selectedValue={repaymentSource}

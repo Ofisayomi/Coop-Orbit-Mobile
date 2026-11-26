@@ -239,7 +239,7 @@ export default function ReportsScreen() {
         value: formatNaira(report.totalLoansRequested),
         hint: `${report.loanCount} loans, ${report.activeLoanCount} active`,
       },
-      { label: 'Loans outstanding', value: formatNaira(report.totalLoansOutstanding), hint: 'Approved / disbursed / defaulted' },
+      { label: 'Loans outstanding', value: formatNaira(report.totalLoansOutstanding), hint: 'Approved / active / disbursed / defaulted' },
       {
         label: 'Payment requests',
         value: formatNaira(report.totalPaymentRequested),
@@ -543,6 +543,8 @@ export default function ReportsScreen() {
                       </Text>
                       <Text style={[styles.metricHint, { color: textSecondary }]}>
                         {new Date(transaction.transactionDate).toLocaleDateString('en-NG')}
+                        {` · ${new Date(transaction.transactionDate).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })}`}
+                        {transaction.accountName ? ` · ${transaction.accountName}` : ''}
                         {isOrganizationScope && transaction.beneficiaryName ? ` · ${transaction.beneficiaryName}` : ''}
                         {` · ${transaction.status}`}
                       </Text>

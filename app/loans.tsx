@@ -20,9 +20,9 @@ import {
     type PaginatedLoanRequestsResponse
 } from '@/services/accountService';
 
-type StatusTab = 'All' | 'Pending' | 'Approved' | 'Rejected' | 'Disbursed' | 'Completed';
+type StatusTab = 'All' | 'Pending' | 'Approved' | 'Rejected' | 'Disbursed' | 'Active' | 'Completed';
 
-const STATUS_TABS: StatusTab[] = ['All', 'Pending', 'Approved', 'Rejected', 'Disbursed', 'Completed'];
+const STATUS_TABS: StatusTab[] = ['All', 'Pending', 'Approved', 'Rejected', 'Disbursed', 'Active', 'Completed'];
 
 function formatDate(iso?: string): string {
   if (!iso) return '—';
@@ -104,11 +104,14 @@ const LoanManagementScreen = () => {
     switch (status?.toLowerCase()) {
       case 'approved':
       case 'completed':
+      case 'closed':
         return '#10B981';
       case 'pending':
         return '#F59E0B';
       case 'disbursed':
         return '#3B82F6';
+      case 'active':
+        return '#8B5CF6';
       case 'rejected':
       case 'failed':
         return '#EF4444';
@@ -121,11 +124,14 @@ const LoanManagementScreen = () => {
     switch (status?.toLowerCase()) {
       case 'approved':
       case 'completed':
+      case 'closed':
         return isDark ? '#064E3B' : '#D1FAE5';
       case 'pending':
         return isDark ? '#78350F' : '#FEF3C7';
       case 'disbursed':
         return isDark ? '#0C2340' : '#DBEAFE';
+      case 'active':
+        return isDark ? '#2E1065' : '#EDE9FE';
       case 'rejected':
       case 'failed':
         return isDark ? '#7F1D1D' : '#FEE2E2';
@@ -138,11 +144,14 @@ const LoanManagementScreen = () => {
     switch (status?.toLowerCase()) {
       case 'approved':
       case 'completed':
+      case 'closed':
         return 'checkmark-circle';
       case 'pending':
         return 'time-outline';
       case 'disbursed':
         return 'shield-checkmark';
+      case 'active':
+        return 'pulse-outline';
       case 'rejected':
       case 'failed':
         return 'close-circle';
@@ -327,6 +336,9 @@ const LoanManagementScreen = () => {
                   <View style={styles.colAmountStatus}>
                     <Text style={[styles.amountText, { color: textPrimary }]}>
                       ₦{(loan.amount ?? 0).toLocaleString()}
+                    </Text>
+                    <Text style={[styles.paidText, { color: '#059669' }]} numberOfLines={1}>
+                      Paid ₦{(loan.amountPaid ?? 0).toLocaleString()}
                     </Text>
                     <View
                       style={[
@@ -536,6 +548,11 @@ const styles = StyleSheet.create({
   amountText: {
     fontSize: 12,
     fontWeight: '700',
+  },
+  paidText: {
+    fontSize: 10,
+    fontWeight: '600',
+    marginTop: 2,
   },
   statusRow: {
     flexDirection: 'row',

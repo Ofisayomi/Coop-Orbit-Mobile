@@ -7,9 +7,12 @@ export interface TransactionResponse {
   transactionType: string;
   status: string;
   amount: number;
+  isDebit: boolean;
   transactionDate: string;
   beneficiaryId?: string | null;
   beneficiaryName?: string | null;
+  accountId: string;
+  accountName?: string | null;
 }
 
 export interface PaginatedTransactionResponse {

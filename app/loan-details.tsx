@@ -3,6 +3,7 @@ import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   ScrollView,
   StyleSheet,
   Text,
@@ -13,6 +14,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useToast } from '@/context/ToastContext';
 import { useAppPalette } from '@/hooks/use-app-palette';
+import { getCurrentUserRoles } from '@/services/authService';
 import {
   AccountService,
   type LoanDetailDto,
@@ -63,6 +65,8 @@ export default function LoanDetailsScreen() {
   const [loanDetail, setLoanDetail] = useState<LoanDetailDto | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [canCloseLoan, setCanCloseLoan] = useState(false);
+  const [isClosing, setIsClosing] = useState(false);
 
   const [repaymentSchedule, setRepaymentSchedule] = useState<RepaymentScheduleDto[] | null>(null);
   const [isScheduleLoading, setIsScheduleLoading] = useState(false);
@@ -125,14 +129,52 @@ export default function LoanDetailsScreen() {
     void fetchRepaymentSchedule();
   };
 
+  useEffect(() => {
+    void getCurrentUserRoles()
+      .then((roles) => {
+        setCanCloseLoan(roles.some((role) => ['Admin', 'Accountant', 'Secretary'].includes(role)));
+      })
+      .catch(() => setCanCloseLoan(false));
+  }, []);
+
+  const fullyRepaid = (loanDetail?.loanBalance ?? 0) <= 0;
+  const closeableStatus = ['disbursed', 'active', 'defaulted'].includes((loanDetail?.status ?? '').toLowerCase());
+  const showCloseButton = canCloseLoan && closeableStatus && fullyRepaid;
+
+  const handleCloseLoan = () => {
+    if (!loanId) return;
+    Alert.alert(
+      'Close loan?',
+      'Mark this loan as closed? This is only possible when the outstanding balance is fully repaid.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Close Loan',
+          onPress: () => void (async () => {
+            setIsClosing(true);
+            try {
+              await AccountService.updateLoanStatus(loanId, 5);
+              showToast('Loan closed successfully.', 'success');
+              await fetchDetails();
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Unable to close loan.', 'error');
+            } finally {
+              setIsClosing(false);
+            }
+          })(),
+        },
+      ]
+    );
+  };
+
   const getScheduleStatusLabel = (status: number): string => {
     switch (status) {
       case 0:
         return 'Pending';
       case 1:
-        return 'Paid';
-      case 2:
         return 'Partial';
+      case 2:
+        return 'Paid';
       case 3:
         return 'Overdue';
       default:
@@ -143,9 +185,9 @@ export default function LoanDetailsScreen() {
   const getScheduleStatusColor = (status: number): string => {
     switch (status) {
       case 1:
-        return '#10B981';
-      case 2:
         return '#F59E0B';
+      case 2:
+        return '#10B981';
       case 3:
         return '#EF4444';
       default:
@@ -156,9 +198,9 @@ export default function LoanDetailsScreen() {
   const getScheduleStatusBg = (status: number): string => {
     switch (status) {
       case 1:
-        return isDark ? '#064E3B' : '#D1FAE5';
-      case 2:
         return isDark ? '#78350F' : '#FEF3C7';
+      case 2:
+        return isDark ? '#064E3B' : '#D1FAE5';
       case 3:
         return isDark ? '#7F1D1D' : '#FEE2E2';
       default:
@@ -189,12 +231,15 @@ export default function LoanDetailsScreen() {
     switch (status?.toLowerCase()) {
       case 'approved':
       case 'completed':
+      case 'closed':
       case 'paid':
         return '#10B981';
       case 'pending':
         return '#F59E0B';
       case 'disbursed':
         return '#3B82F6';
+      case 'active':
+        return '#8B5CF6';
       case 'rejected':
       case 'failed':
         return '#EF4444';
@@ -207,12 +252,15 @@ export default function LoanDetailsScreen() {
     switch (status?.toLowerCase()) {
       case 'approved':
       case 'completed':
+      case 'closed':
       case 'paid':
         return isDark ? '#064E3B' : '#D1FAE5';
       case 'pending':
         return isDark ? '#78350F' : '#FEF3C7';
       case 'disbursed':
         return isDark ? '#1E3A8A' : '#DBEAFE';
+      case 'active':
+        return isDark ? '#2E1065' : '#EDE9FE';
       case 'rejected':
       case 'failed':
         return isDark ? '#7F1D1D' : '#FEE2E2';
@@ -225,12 +273,15 @@ export default function LoanDetailsScreen() {
     switch (status?.toLowerCase()) {
       case 'approved':
       case 'completed':
+      case 'closed':
       case 'paid':
         return 'checkmark-circle';
       case 'pending':
         return 'time-outline';
       case 'disbursed':
         return 'shield-checkmark';
+      case 'active':
+        return 'pulse-outline';
       case 'rejected':
       case 'failed':
         return 'close-circle';
@@ -386,6 +437,23 @@ export default function LoanDetailsScreen() {
               ) : null}
             </View>
           )}
+
+          {showCloseButton ? (
+            <TouchableOpacity
+              style={[styles.closeButton, { backgroundColor: '#059669' }]}
+              onPress={handleCloseLoan}
+              disabled={isClosing}
+            >
+              {isClosing ? (
+                <ActivityIndicator size="small" color="#FFFFFF" />
+              ) : (
+                <>
+                  <Ionicons name="checkmark-done-outline" size={18} color="#FFFFFF" />
+                  <Text style={styles.closeButtonText}>Close Loan</Text>
+                </>
+              )}
+            </TouchableOpacity>
+          ) : null}
         </View>
 
         {/* GUARANTOR APPROVALS SECTION - Main Requirement */}
@@ -576,7 +644,7 @@ export default function LoanDetailsScreen() {
                   {
                     color:
                       loanDetail?.feePaymentStatus?.toLowerCase() === 'approved' ||
-                      loanDetail?.feePaymentStatus?.toLowerCase() === 'paid'
+                        loanDetail?.feePaymentStatus?.toLowerCase() === 'paid'
                         ? '#10B981'
                         : textPrimary,
                   },
@@ -1088,6 +1156,20 @@ const styles = StyleSheet.create({
   },
   membershipText: {
     fontSize: 12,
+  },
+  closeButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 10,
+    paddingVertical: 12,
+    marginTop: 14,
+    gap: 8,
+  },
+  closeButtonText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '700',
   },
   emptyInline: {
     borderWidth: 1,

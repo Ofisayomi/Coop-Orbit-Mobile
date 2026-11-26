@@ -65,6 +65,7 @@ export default function SplitPaymentScreen() {
   const [attachedFiles, setAttachedFiles] = useState<DocumentPicker.DocumentPickerAsset[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showBankDetails, setShowBankDetails] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
   const [bankAccounts, setBankAccounts] = useState<OrganizationBankAccountDto[]>([]);
   const [isLoadingBankAccounts, setIsLoadingBankAccounts] = useState(false);
   const toast = useToast();
@@ -222,10 +223,22 @@ export default function SplitPaymentScreen() {
     setAttachedFiles((prev) => prev.filter((f) => f.uri !== uri));
   };
 
-  const handleAllocationChange = (id: string, value: string, amountDue: number = 0) => {
+  // Maximum payable into an account without overpaying it. Loan balances
+  // stay positive while owed (disbursement credits, repayments debit);
+  // admin/interest balances go negative while owed (charges debit, payments
+  // credit). Savings deposits are intentionally uncapped (undefined).
+  const getOwedCap = (account: AccountDto): number | undefined => {
+    const type = (account.accountType || '').toLowerCase();
+    if (type === 'loan') return Math.max(0, account.balance ?? 0);
+    if (type === 'admin' || type === 'interest') return Math.max(0, -(account.balance ?? 0));
+    return undefined;
+  };
 
-    if (amountDue < 0 && parseFloat(value) > Math.abs(amountDue)) {
-      toast.showToast(`Amount exceeds your ${Math.abs(amountDue).toLocaleString()} due balance. Please enter a lower amount.`, 'warning');
+  const handleAllocationChange = (id: string, value: string, cap?: number) => {
+    const parsed = parseFloat(value.replace(/[^0-9.]/g, '')) || 0;
+
+    if (cap !== undefined && parsed > cap) {
+      toast.showToast(`Amount exceeds the outstanding balance of ₦${cap.toLocaleString()}. Please enter a lower amount.`, 'warning');
       value = '';
     }
 
@@ -236,9 +249,9 @@ export default function SplitPaymentScreen() {
     }));
   };
 
-  const autoFillAccount = (id: string, amountDue: number = 0) => {
-    if (amountDue != 0) {
-      handleAllocationChange(id, String(Math.abs(amountDue)));
+  const autoFillAccount = (id: string, cap?: number) => {
+    if (cap !== undefined) {
+      handleAllocationChange(id, String(cap), cap);
     } else {
       if (remaining <= 0) return;
       const currentVal = parseFloat(allocations[id] || '0') || 0;
@@ -260,7 +273,7 @@ export default function SplitPaymentScreen() {
     }
   };
 
-  const submitPayment = async () => {
+  const submitPayment = () => {
     if (!isBalanced || totalTransfer <= 0) {
       toast.showToast('Please ensure total allocated matches the transfer amount exactly.', 'warning');
       return;
@@ -271,6 +284,11 @@ export default function SplitPaymentScreen() {
       return;
     }
 
+    setShowConfirm(true);
+  };
+
+  const confirmSubmitPayment = async () => {
+    setShowConfirm(false);
     setIsSubmitting(true);
     try {
       const requestAmounts = accounts
@@ -540,7 +558,7 @@ export default function SplitPaymentScreen() {
                         {remaining > 0 && (
                           <TouchableOpacity
                             style={[styles.autoFillButton, { borderColor: primary }]}
-                            onPress={() => autoFillAccount(account.id, account.balance < 0 ? Math.abs(account.balance) : 0)}
+                            onPress={() => autoFillAccount(account.id, getOwedCap(account))}
                           >
                             <Text style={[styles.autoFillText, { color: primary }]}>+ Auto-fill</Text>
                           </TouchableOpacity>
@@ -555,14 +573,17 @@ export default function SplitPaymentScreen() {
                           placeholderTextColor={textSecondary}
                           keyboardType="numeric"
                           value={allocations[account.id] || ''}
-                          onChangeText={(val) => handleAllocationChange(account.id, val, account.balance)}
+                          onChangeText={(val) => handleAllocationChange(account.id, val, getOwedCap(account))}
                         />
                       </View>
-                      {account.balance < 0 && (
-                        <Text style={[styles.splitSub, { color: warningColor }]}>
-                          Amount Due: ₦{Math.abs(account.balance).toLocaleString()}
-                        </Text>
-                      )}
+                      {(() => {
+                        const owedCap = getOwedCap(account);
+                        return owedCap !== undefined && owedCap > 0 ? (
+                          <Text style={[styles.splitSub, { color: warningColor }]}>
+                            {account.accountType.toLowerCase() === 'loan' ? 'Loan Amount Due:' : 'Amount Due:'} ₦{owedCap.toLocaleString()}
+                          </Text>
+                        ) : null;
+                      })()}
                     </View>
                   );
                 })
@@ -604,7 +625,7 @@ export default function SplitPaymentScreen() {
                   : styles.submitDisabled,
               ]}
               disabled={!isBalanced || totalTransfer <= 0 || isSubmitting}
-              onPress={() => void submitPayment()}
+              onPress={submitPayment}
             >
               {isSubmitting ? (
                 <ActivityIndicator color="#FFFFFF" />
@@ -615,6 +636,72 @@ export default function SplitPaymentScreen() {
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
+
+      <Modal visible={showConfirm} transparent animationType="slide" onRequestClose={() => setShowConfirm(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { backgroundColor: cardBg }]}>
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: textPrimary }]}>Confirm Payment Request</Text>
+              <TouchableOpacity onPress={() => setShowConfirm(false)}>
+                <Ionicons name="close" size={22} color={textSecondary} />
+              </TouchableOpacity>
+            </View>
+            <Text style={[styles.modalHint, { color: textSecondary }]}>
+              Review the details below before submitting.
+            </Text>
+            <View style={[styles.confirmRow, { borderBottomColor: borderColor }]}>
+              <Text style={[styles.confirmLabel, { color: textSecondary }]}>Total transfer</Text>
+              <Text style={[styles.confirmValue, { color: textPrimary }]}>₦{totalTransfer.toLocaleString()}</Text>
+            </View>
+            <View style={[styles.confirmRow, { borderBottomColor: borderColor }]}>
+              <Text style={[styles.confirmLabel, { color: textSecondary }]}>Beneficiary</Text>
+              <Text style={[styles.confirmValue, { color: textPrimary }]}>
+                {paymentTarget === 'member' && selectedMember
+                  ? `${selectedMember.firstName} ${selectedMember.lastName}`
+                  : currentUserName}
+              </Text>
+            </View>
+            <View style={[styles.confirmRow, { borderBottomColor: borderColor }]}>
+              <Text style={[styles.confirmLabel, { color: textSecondary }]}>Transaction date</Text>
+              <Text style={[styles.confirmValue, { color: textPrimary }]}>{transactionDate}</Text>
+            </View>
+            {accounts
+              .filter((acc) => parseFloat(allocations[acc.id] || '0') > 0)
+              .map((acc) => (
+                <View key={acc.id} style={[styles.confirmRow, { borderBottomColor: borderColor }]}>
+                  <Text style={[styles.confirmLabel, { color: textSecondary }]} numberOfLines={1}>
+                    {acc.accountName}
+                  </Text>
+                  <Text style={[styles.confirmValue, { color: textPrimary }]}>
+                    ₦{(parseFloat(allocations[acc.id] || '0') || 0).toLocaleString()}
+                  </Text>
+                </View>
+              ))}
+            <View style={[styles.confirmRow, { borderBottomWidth: 0 }]}>
+              <Text style={[styles.confirmLabel, { color: textSecondary }]}>Receipts attached</Text>
+              <Text style={[styles.confirmValue, { color: textPrimary }]}>{attachedFiles.length}</Text>
+            </View>
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={[styles.cancelButton, { borderColor }]}
+                onPress={() => setShowConfirm(false)}
+                disabled={isSubmitting}
+              >
+                <Text style={[styles.cancelText, { color: textSecondary }]}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.saveButton, { backgroundColor: primary }]}
+                onPress={() => void confirmSubmitPayment()}
+                disabled={isSubmitting}
+              >
+                {isSubmitting
+                  ? <ActivityIndicator size="small" color="#FFFFFF" />
+                  : <Text style={styles.saveText}>Confirm & Submit</Text>}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       <Modal visible={showBankDetails} transparent animationType="slide" onRequestClose={() => setShowBankDetails(false)}>
         <View style={styles.modalOverlay}>
@@ -1056,6 +1143,51 @@ const styles = StyleSheet.create({
   copyText: {
     color: '#FFFFFF',
     fontSize: 12,
+    fontWeight: '700',
+  },
+  confirmRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    gap: 12,
+  },
+  confirmLabel: {
+    fontSize: 13,
+    flexShrink: 1,
+  },
+  confirmValue: {
+    fontSize: 13,
+    fontWeight: '700',
+    textAlign: 'right',
+    flexShrink: 1,
+  },
+  modalActions: {
+    flexDirection: 'row',
+    gap: 12,
+    marginTop: 16,
+  },
+  cancelButton: {
+    flex: 1,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  cancelText: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  saveButton: {
+    flex: 1,
+    borderRadius: 10,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  saveText: {
+    color: '#FFFFFF',
+    fontSize: 14,
     fontWeight: '700',
   },
 });

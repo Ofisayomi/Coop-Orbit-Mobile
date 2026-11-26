@@ -115,7 +115,9 @@ const DashboardScreen = () => {
               ? 'wallet-outline'
               : 'trending-up-outline';
 
-          const isOutstanding = balance < 0;
+          // Loan balances stay positive while owed (disbursement credits,
+          // repayments debit), so a positive loan balance means Outstanding.
+          const isOutstanding = balance < 0 || (accType.includes('loan') && balance > 0);
           const badgeText = isOutstanding
             ? 'Outstanding'
             : matched?.isActive === false
@@ -148,6 +150,10 @@ const DashboardScreen = () => {
               ? 'wallet-outline'
               : 'trending-up-outline';
 
+          const fallbackBalance = account.balance ?? 0;
+          const fallbackOutstanding =
+            fallbackBalance < 0 || (accType.includes('loan') && fallbackBalance > 0);
+
           return {
             id: account.id,
             label: account.accountName,
@@ -155,11 +161,11 @@ const DashboardScreen = () => {
               style: 'currency',
               currency: 'NGN',
               maximumFractionDigits: 2,
-            }).format(Math.abs(account.balance ?? 0)),
+            }).format(Math.abs(fallbackBalance)),
             icon,
             color: ['#173581', '#2B6CB0', '#4299E1'][index % 3],
-            badgeText: account.isActive ? 'Active' : 'Inactive',
-            badgeTone: 'neutral',
+            badgeText: fallbackOutstanding ? 'Outstanding' : account.isActive ? 'Active' : 'Inactive',
+            badgeTone: fallbackOutstanding ? 'warning' : 'neutral',
           };
         });
 

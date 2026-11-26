@@ -28,9 +28,12 @@ interface Transaction {
   id: string;
   transactionId: string;
   date: string;
+  time: string;
   memberName: string;
   type: string;
+  accountName: string;
   amount: number;
+  isDebit: boolean;
   status: string;
 }
 
@@ -81,9 +84,12 @@ const TransactionHistoryScreen = () => {
         id: transaction.id,
         transactionId: transaction.referenceNo || transaction.id,
         date: new Date(transaction.transactionDate).toLocaleDateString('en-NG'),
+        time: new Date(transaction.transactionDate).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }),
         memberName: transaction.beneficiaryName || '—',
         type: transaction.transactionType,
+        accountName: transaction.accountName || '—',
         amount: transaction.amount,
+        isDebit: transaction.isDebit,
         status: transaction.status,
       })));
       setNextCursor(data.nextCursor ?? null);
@@ -256,7 +262,8 @@ const TransactionHistoryScreen = () => {
   const filteredTransactions = transactions.filter((tx) => {
     const matchesSearch =
       tx.transactionId.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      tx.memberName.toLowerCase().includes(searchQuery.toLowerCase());
+      tx.memberName.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      tx.accountName.toLowerCase().includes(searchQuery.toLowerCase());
 
     const matchesType = !selectedType || tx.type === selectedType;
 
@@ -265,11 +272,11 @@ const TransactionHistoryScreen = () => {
 
   // Calculate totals
   const totalInflow = transactions
-    .filter((tx) => tx.type !== 'Withdrawal')
+    .filter((tx) => !tx.isDebit)
     .reduce((sum, tx) => sum + tx.amount, 0);
 
   const totalOutflow = transactions
-    .filter((tx) => tx.type === 'Withdrawal')
+    .filter((tx) => tx.isDebit)
     .reduce((sum, tx) => sum + tx.amount, 0);
 
   const netMovement = totalInflow - totalOutflow;
@@ -300,6 +307,9 @@ const TransactionHistoryScreen = () => {
         <View style={styles.colDateRef}>
           <Text style={[styles.dateText, { color: textPrimary }]}>{transaction.date}</Text>
           <Text style={[styles.refText, { color: textSecondary }]} numberOfLines={1}>
+            {transaction.time}
+          </Text>
+          <Text style={[styles.refText, { color: textSecondary }]} numberOfLines={1}>
             #{transaction.transactionId}
           </Text>
         </View>
@@ -318,6 +328,9 @@ const TransactionHistoryScreen = () => {
               {transaction.type}
             </Text>
           </View>
+          <Text style={[styles.typeText, { color: textSecondary }]} numberOfLines={1}>
+            {transaction.accountName}
+          </Text>
         </View>
 
         <View style={styles.colAmountStatus}>
@@ -683,8 +696,18 @@ const TransactionHistoryScreen = () => {
                   </View>
 
                   <View style={[styles.modalDetailRow, { borderBottomColor: tableBorder }]}>
+                    <Text style={[styles.modalDetailLabel, { color: textSecondary }]}>Account</Text>
+                    <Text style={[styles.modalDetailValue, { color: textPrimary }]}>{selectedTransaction.accountName}</Text>
+                  </View>
+
+                  <View style={[styles.modalDetailRow, { borderBottomColor: tableBorder }]}>
                     <Text style={[styles.modalDetailLabel, { color: textSecondary }]}>Transaction Date</Text>
                     <Text style={[styles.modalDetailValue, { color: textPrimary }]}>{selectedTransaction.date}</Text>
+                  </View>
+
+                  <View style={[styles.modalDetailRow, { borderBottomColor: tableBorder }]}>
+                    <Text style={[styles.modalDetailLabel, { color: textSecondary }]}>Transaction Time</Text>
+                    <Text style={[styles.modalDetailValue, { color: textPrimary }]}>{selectedTransaction.time}</Text>
                   </View>
 
                   <View style={[styles.modalDetailRow, { borderBottomWidth: 0 }]}>

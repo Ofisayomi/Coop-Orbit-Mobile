@@ -42,6 +42,8 @@ export interface ReportTransaction {
   transactionDate: string;
   beneficiaryId?: string | null;
   beneficiaryName?: string | null;
+  accountId: string;
+  accountName?: string | null;
 }
 
 export type ReportExportFormat = 'excel' | 'pdf';
