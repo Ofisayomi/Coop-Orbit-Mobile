@@ -66,7 +66,9 @@ export default function LoanDetailsScreen() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [canCloseLoan, setCanCloseLoan] = useState(false);
+  const [canManageLoans, setCanManageLoans] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
+  const [isActing, setIsActing] = useState(false);
 
   const [repaymentSchedule, setRepaymentSchedule] = useState<RepaymentScheduleDto[] | null>(null);
   const [isScheduleLoading, setIsScheduleLoading] = useState(false);
@@ -132,14 +134,51 @@ export default function LoanDetailsScreen() {
   useEffect(() => {
     void getCurrentUserRoles()
       .then((roles) => {
-        setCanCloseLoan(roles.some((role) => ['Admin', 'Accountant', 'Secretary'].includes(role)));
+        const privileged = roles.some((role) => ['Admin', 'Accountant', 'Secretary'].includes(role));
+        setCanCloseLoan(privileged);
+        setCanManageLoans(privileged);
       })
-      .catch(() => setCanCloseLoan(false));
+      .catch(() => {
+        setCanCloseLoan(false);
+        setCanManageLoans(false);
+      });
   }, []);
 
   const fullyRepaid = (loanDetail?.loanBalance ?? 0) <= 0;
   const closeableStatus = ['disbursed', 'active', 'defaulted'].includes((loanDetail?.status ?? '').toLowerCase());
   const showCloseButton = canCloseLoan && closeableStatus && fullyRepaid;
+
+  const handleLoanAction = (action: 'approve' | 'reject' | 'disburse') => {
+    if (!loanId) return;
+    const statusMap = { approve: 2, reject: 3, disburse: 4 } as const;
+    const labels = { approve: 'Approve', reject: 'Reject', disburse: 'Disburse' } as const;
+    Alert.alert(
+      `${labels[action]} loan?`,
+      `Are you sure you want to ${action} this loan request?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: labels[action],
+          style: action === 'reject' ? 'destructive' : 'default',
+          onPress: () => void (async () => {
+            setIsActing(true);
+            try {
+              await AccountService.updateLoanStatus(loanId, statusMap[action]);
+              showToast(`Loan ${action}d successfully.`, 'success');
+              await fetchDetails();
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : `Unable to ${action} loan.`, 'error');
+            } finally {
+              setIsActing(false);
+            }
+          })(),
+        },
+      ]
+    );
+  };
+
+  const loanStatusLower = (loanDetail?.status ?? '').toLowerCase();
+  const showApproveActions = canManageLoans && (loanStatusLower === 'pending' || loanStatusLower === 'approved');
 
   const handleCloseLoan = () => {
     if (!loanId) return;
@@ -453,6 +492,44 @@ export default function LoanDetailsScreen() {
                 </>
               )}
             </TouchableOpacity>
+          ) : null}
+
+          {showApproveActions ? (
+            <View style={styles.loanActions}>
+              {loanStatusLower === 'pending' ? (
+                <TouchableOpacity
+                  style={[styles.loanActionButton, { backgroundColor: primary }]}
+                  onPress={() => handleLoanAction('approve')}
+                  disabled={isActing}
+                >
+                  {isActing ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.loanActionText}>Approve</Text>
+                  )}
+                </TouchableOpacity>
+              ) : null}
+              {loanStatusLower === 'approved' ? (
+                <TouchableOpacity
+                  style={[styles.loanActionButton, { backgroundColor: primary }]}
+                  onPress={() => handleLoanAction('disburse')}
+                  disabled={isActing}
+                >
+                  {isActing ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <Text style={styles.loanActionText}>Disburse</Text>
+                  )}
+                </TouchableOpacity>
+              ) : null}
+              <TouchableOpacity
+                style={[styles.loanActionButton, styles.loanRejectButton, { borderColor: colors.danger }]}
+                onPress={() => handleLoanAction('reject')}
+                disabled={isActing}
+              >
+                <Text style={[styles.loanActionText, { color: colors.danger }]}>Reject</Text>
+              </TouchableOpacity>
+            </View>
           ) : null}
         </View>
 
@@ -1167,6 +1244,27 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   closeButtonText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  loanActions: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 12,
+  },
+  loanActionButton: {
+    flex: 1,
+    borderRadius: 10,
+    paddingVertical: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  loanRejectButton: {
+    borderWidth: 1,
+    backgroundColor: 'transparent',
+  },
+  loanActionText: {
     color: '#FFFFFF',
     fontSize: 14,
     fontWeight: '700',

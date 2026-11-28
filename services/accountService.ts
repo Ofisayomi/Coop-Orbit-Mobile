@@ -138,6 +138,11 @@ export interface MemberDto {
   status?: string | null;
   gender?: string | null;
   occupation?: string | null;
+  bankName?: string | null;
+  accountNumber?: string | null;
+  nextOfKinPhone?: string | null;
+  nextOfKinEmail?: string | null;
+  nextOfKinAddress?: string | null;
   shares?: number | null;
   loanBalance?: number | null;
   totalSavings?: number | null;
@@ -527,6 +532,11 @@ export const AccountService = {
     address: string;
     dateOfBirth: string;
     nextOfKin: string;
+    nextOfKinPhone?: string;
+    nextOfKinEmail?: string;
+    nextOfKinAddress?: string;
+    bankName?: string;
+    accountNumber?: string;
     membershipType: string;
     gender: string;
     role: string;

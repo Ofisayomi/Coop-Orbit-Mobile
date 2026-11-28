@@ -59,6 +59,8 @@ export default function MemberDetailsScreen() {
   const [accounts, setAccounts] = useState<MemberAccountBalanceDto[]>([]);
   const [canViewAccounts, setCanViewAccounts] = useState(false);
   const [canEdit, setCanEdit] = useState(false);
+  const [isAdminEditor, setIsAdminEditor] = useState(false);
+  const [isSelf, setIsSelf] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isLoadingAccounts, setIsLoadingAccounts] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -79,6 +81,11 @@ export default function MemberDetailsScreen() {
     role: '',
     occupation: '',
     nextOfKin: '',
+    nextOfKinPhone: '',
+    nextOfKinEmail: '',
+    nextOfKinAddress: '',
+    bankName: '',
+    accountNumber: '',
   });
   const [editPhoto, setEditPhoto] = useState<ProfilePhotoFile | null>(null);
   const [photoRemoved, setPhotoRemoved] = useState(false);
@@ -120,6 +127,8 @@ export default function MemberDetailsScreen() {
         (currentUserId != null && currentUserId.toLowerCase() === memberId.toLowerCase());
       setCanViewAccounts(privileged);
       setCanEdit(roles.some((role) => EDIT_ROLES.includes(role)));
+      setIsAdminEditor(roles.includes('Admin'));
+      setIsSelf(currentUserId != null && currentUserId.toLowerCase() === memberId.toLowerCase());
       if (privileged) {
         setIsLoadingAccounts(true);
         try {
@@ -157,6 +166,11 @@ export default function MemberDetailsScreen() {
       role: (member.role ?? 'Member').split(',')[0].trim() || 'Member',
       occupation: member.occupation ?? '',
       nextOfKin: member.nextOfKin ?? '',
+      nextOfKinPhone: member.nextOfKinPhone ?? '',
+      nextOfKinEmail: member.nextOfKinEmail ?? '',
+      nextOfKinAddress: member.nextOfKinAddress ?? '',
+      bankName: member.bankName ?? '',
+      accountNumber: member.accountNumber ?? '',
     });
     setEditPhoto(null);
     setPhotoRemoved(false);
@@ -196,6 +210,10 @@ export default function MemberDetailsScreen() {
       showToast('Phone number is required.', 'warning');
       return;
     }
+    if (editForm.role === 'Admin' && !isAdminEditor) {
+      showToast('Only administrators can assign the admin role.', 'warning');
+      return;
+    }
     setIsSaving(true);
     try {
       await AccountService.updateMember(member.id, {
@@ -209,6 +227,11 @@ export default function MemberDetailsScreen() {
           ? new Date(`${editForm.dateOfBirth}T00:00:00`).toISOString()
           : new Date().toISOString(),
         nextOfKin: editForm.nextOfKin.trim(),
+        nextOfKinPhone: editForm.nextOfKinPhone.trim() || undefined,
+        nextOfKinEmail: editForm.nextOfKinEmail.trim() || undefined,
+        nextOfKinAddress: editForm.nextOfKinAddress.trim() || undefined,
+        bankName: editForm.bankName.trim() || undefined,
+        accountNumber: editForm.accountNumber.trim() || undefined,
         membershipType: editForm.membershipType,
         gender: editForm.gender,
         role: editForm.role,
@@ -428,7 +451,7 @@ export default function MemberDetailsScreen() {
                       </Text>
                     </View>
                   ) : null}
-                  {canEdit && !editing ? (
+                  {(canEdit || isSelf) && !editing ? (
                     <TouchableOpacity
                       style={[styles.editButton, { borderColor: primary }]}
                       onPress={startEditing}
@@ -518,17 +541,22 @@ export default function MemberDetailsScreen() {
 
                     {renderEditInput('First Name *', 'firstName', 'Enter first name')}
                     {renderEditInput('Last Name *', 'lastName', 'Enter last name')}
-                    {renderEditInput('Member ID', 'membershipId', 'Enter member ID')}
+                    {canEdit ? renderEditInput('Member ID', 'membershipId', 'Enter member ID') : null}
                     {renderEditInput('Email *', 'email', 'Enter email', 'email-address')}
                     {renderEditInput('Phone *', 'phone', 'Enter phone number', 'phone-pad')}
                     {renderEditInput('Address', 'address', 'Enter home address')}
                     {renderEditInput('Date of Birth (YYYY-MM-DD)', 'dateOfBirth', 'e.g. 1990-05-14')}
                     {renderEditOptions('Gender', 'gender', GENDERS)}
-                    {renderEditOptions('Membership Type', 'membershipType', MEMBERSHIP_TYPES)}
-                    {renderEditOptions('Status', 'status', STATUSES)}
-                    {renderEditOptions('Role', 'role', ROLES)}
+                    {canEdit ? renderEditOptions('Membership Type', 'membershipType', MEMBERSHIP_TYPES) : null}
+                    {canEdit ? renderEditOptions('Status', 'status', STATUSES) : null}
+                    {canEdit ? renderEditOptions('Role', 'role', isAdminEditor ? ROLES : ROLES.filter((role) => role !== 'Admin')) : null}
                     {renderEditInput('Occupation', 'occupation', 'Enter occupation')}
+                    {renderEditInput('Bank Name', 'bankName', 'Enter bank name')}
+                    {renderEditInput('Account Number', 'accountNumber', 'Digits only', 'phone-pad')}
                     {renderEditInput('Next of Kin', 'nextOfKin', 'Enter next of kin')}
+                    {renderEditInput('Next of Kin Phone', 'nextOfKinPhone', 'Enter next of kin phone', 'phone-pad')}
+                    {renderEditInput('Next of Kin Email', 'nextOfKinEmail', 'Enter next of kin email', 'email-address')}
+                    {renderEditInput('Next of Kin Address', 'nextOfKinAddress', 'Enter next of kin address')}
 
                     <View style={styles.editActions}>
                       <TouchableOpacity
@@ -560,6 +588,12 @@ export default function MemberDetailsScreen() {
                     <ProfileRow label="Member ID" value={member.membershipId ?? '—'} textPrimary={textPrimary} textSecondary={textSecondary} />
                     <ProfileRow label="Email" value={member.emailAddress ?? '—'} textPrimary={textPrimary} textSecondary={textSecondary} />
                     <ProfileRow label="Phone" value={member.phoneNumber ?? '—'} textPrimary={textPrimary} textSecondary={textSecondary} />
+                    {member.bankName ? (
+                      <ProfileRow label="Bank Name" value={member.bankName} textPrimary={textPrimary} textSecondary={textSecondary} />
+                    ) : null}
+                    {member.accountNumber ? (
+                      <ProfileRow label="Account Number" value={member.accountNumber} textPrimary={textPrimary} textSecondary={textSecondary} />
+                    ) : null}
                     <ProfileRow label="Membership Type" value={member.membershipType ?? '—'} textPrimary={textPrimary} textSecondary={textSecondary} />
                     <ProfileRow label="Role" value={member.role ?? '—'} textPrimary={textPrimary} textSecondary={textSecondary} />
                     {member.address ? (

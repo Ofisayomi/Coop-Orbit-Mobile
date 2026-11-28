@@ -119,6 +119,7 @@ const AddMemberScreen = () => {
 
   const [form, setForm] = useState<MemberForm>(initialForm());
   const [isAuthorized, setIsAuthorized] = useState<boolean | null>(null);
+  const [isAdminCreator, setIsAdminCreator] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [profilePhoto, setProfilePhoto] = useState<ProfilePhoto | null>(null);
   const [isPickingPhoto, setIsPickingPhoto] = useState(false);
@@ -183,9 +184,15 @@ const AddMemberScreen = () => {
 
   useEffect(() => {
     void getCurrentUserRoles()
-      .then((roles) => setIsAuthorized(roles.some((role) => ALLOWED_CREATOR_ROLES.includes(role))))
+      .then((roles) => {
+        setIsAuthorized(roles.some((role) => ALLOWED_CREATOR_ROLES.includes(role)));
+        setIsAdminCreator(roles.includes('Admin'));
+      })
       .catch(() => setIsAuthorized(false));
   }, []);
+
+  // Only Admins may grant the Admin role (enforced by the backend too).
+  const availableRoles = isAdminCreator ? ROLES : ROLES.filter((role) => role !== 'Admin');
 
   const setField = (key: keyof MemberForm, value: string) => {
     // Keycloak sends an onboarding email so new members set their own password;
@@ -213,6 +220,10 @@ const AddMemberScreen = () => {
     const validationError = validateForm(form);
     if (validationError) {
       showToast(validationError, 'warning');
+      return;
+    }
+    if (form.role === 'Admin' && !isAdminCreator) {
+      showToast('Only administrators can create admin users.', 'warning');
       return;
     }
     setIsSubmitting(true);
@@ -434,7 +445,7 @@ const AddMemberScreen = () => {
                 <Text style={[styles.sectionTitle, { color: textPrimary }]}>Membership & Access</Text>
                 {renderOptions('Membership Type *', 'membershipType', MEMBERSHIP_TYPES)}
                 {renderOptions('Status *', 'status', STATUSES)}
-                {renderOptions('Role *', 'role', ROLES)}
+                {renderOptions('Role *', 'role', availableRoles)}
                 <Text style={[styles.hint, { color: textSecondary }]}>
                   Keycloak sends the new member an onboarding email to set up their account and password.
                 </Text>
