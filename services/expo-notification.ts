@@ -17,7 +17,10 @@ export const NotificationType = {
     LOAN_ACTED: 'loan_acted',
     LOAN_STATUS: 'loan_status',
     PAYMENT_REQUEST: 'payment_request',
+    PAYMENT_REVERT_OTP: 'payment_revert_otp',
     SUPPORT_TICKET: 'support_ticket',
+    DUES_DEDUCTED: 'dues_deducted',
+    DUES_LEVIED: 'dues_levied',
 } as const;
 
 export type NotificationPayload = Record<string, unknown>;
@@ -42,6 +45,7 @@ export type NotificationRoute =
     | { pathname: '/loans'; params?: undefined }
     | { pathname: '/guarantor-requests'; params?: undefined }
     | { pathname: '/payment-requests'; params?: undefined }
+    | { pathname: '/payment-request-details'; params: { id: string } }
     | { pathname: '/support-tickets'; params?: undefined }
     | { pathname: '/ticket-detail'; params: { id: string } };
 
@@ -74,6 +78,17 @@ export function resolveNotificationRoute(data: NotificationPayload): Notificatio
             return id ? { pathname: '/loan-details', params: { id } } : { pathname: '/guarantor-requests' };
 
         case NotificationType.PAYMENT_REQUEST:
+            return { pathname: '/payment-requests' };
+
+        case NotificationType.PAYMENT_REVERT_OTP: {
+            const requestId = data.paymentRequestId as string | undefined;
+            return requestId
+                ? { pathname: '/payment-request-details', params: { id: requestId } }
+                : { pathname: '/payment-requests' };
+        }
+
+        case NotificationType.DUES_DEDUCTED:
+        case NotificationType.DUES_LEVIED:
             return { pathname: '/payment-requests' };
 
         case NotificationType.SUPPORT_TICKET: {

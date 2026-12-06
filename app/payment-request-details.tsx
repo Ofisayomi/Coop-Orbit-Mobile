@@ -4,8 +4,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Image,
   Modal,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -21,13 +23,14 @@ import {
   PaymentRequestService,
   type RevertPaymentRequestPayload,
 } from '@/services/payment-request-service';
-import type { PaymentRequestsDto } from './payment-requests';
+import { getSecureFileUri } from '@/services/secure-file';
+import type { PaymentRequestFileDto, PaymentRequestsDto } from './payment-requests';
 
 /** Roles allowed to see and use the revert button. */
 const REVERT_ROLES = PRIVILEGED_MEMBER_ROLES;
 
 /** Validity window of the revert OTP, in seconds (matches the backend). */
-const OTP_VALIDITY_SECONDS = 60;
+const OTP_VALIDITY_SECONDS = 120;
 
 function formatCountdown(totalSeconds: number): string {
   const minutes = Math.floor(totalSeconds / 60);
@@ -56,6 +59,9 @@ export default function PaymentRequestDetailsScreen() {
   const [otpModalVisible, setOtpModalVisible] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [otpError, setOtpError] = useState<string | null>(null);
+  const [previewFile, setPreviewFile] = useState<PaymentRequestFileDto | null>(null);
+  const [previewUri, setPreviewUri] = useState<string | null>(null);
+  const [isPreviewLoading, setIsPreviewLoading] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState(OTP_VALIDITY_SECONDS);
   const [otpRound, setOtpRound] = useState(0);
   const [isSendingOtp, setIsSendingOtp] = useState(false);
@@ -297,6 +303,46 @@ export default function PaymentRequestDetailsScreen() {
     setOtpError(null);
   };
 
+  const isPdfFile = (file: PaymentRequestFileDto): boolean => {
+    const contentType = (file.contentType ?? '').toLowerCase();
+    if (contentType.includes('pdf')) return true;
+    return /\.pdf$/i.test(file.name ?? '');
+  };
+
+  const isImageFile = (file: PaymentRequestFileDto): boolean => {
+    const contentType = (file.contentType ?? '').toLowerCase();
+    if (contentType.startsWith('image/')) return true;
+    return /\.(jpg|jpeg|png|gif|bmp|webp|heic|heif)$/i.test(file.name ?? '');
+  };
+
+  const closePreview = () => {
+    setPreviewFile(null);
+    setPreviewUri(null);
+  };
+
+  /** Images open in an in-app viewer; PDFs download to cache and open in the system share sheet (preview + save). */
+  const openAttachment = async (file: PaymentRequestFileDto) => {
+    if (isPreviewLoading) return;
+    setIsPreviewLoading(true);
+    try {
+      const localUri = await getSecureFileUri(`/api/Files/${file.id}`);
+      if (!localUri) {
+        showToast('Unable to load attachment.', 'error');
+        return;
+      }
+      if (isImageFile(file) && !isPdfFile(file)) {
+        setPreviewFile(file);
+        setPreviewUri(localUri);
+      } else {
+        await Share.share({ url: localUri, message: file.name ?? 'Payment receipt' });
+      }
+    } catch {
+      showToast('Unable to load attachment.', 'error');
+    } finally {
+      setIsPreviewLoading(false);
+    }
+  };
+
   const status = request?.status ?? '';
   const statusColor = getStatusColor(status);
   const formattedDate = request
@@ -473,6 +519,45 @@ export default function PaymentRequestDetailsScreen() {
                 </Text>
               )}
             </View>
+
+            {/* Receipts attached to this request */}
+            {(request.files?.length ?? 0) > 0 ? (
+              <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor: inputBorder }]}>
+                <Text style={[styles.sectionTitle, { color: textPrimary }]}>Payment Receipts</Text>
+                <Text style={[styles.sectionSub, { color: textSecondary }]}>
+                  Review the uploaded evidence before deciding on this request.
+                </Text>
+                {request.files!.map((file) => {
+                  const viewable = isImageFile(file) && !isPdfFile(file);
+                  return (
+                    <View key={file.id} style={[styles.receiptRow, { borderColor: tableBorder }]}>
+                      <Ionicons
+                        name={viewable ? 'image-outline' : 'document-text-outline'}
+                        size={20}
+                        color={primary}
+                      />
+                      <Text style={[styles.receiptName, { color: textPrimary }]} numberOfLines={1}>
+                        {file.name || (viewable ? 'Receipt image' : 'Receipt file')}
+                      </Text>
+                      <TouchableOpacity
+                        style={[styles.receiptButton, { borderColor: primary }]}
+                        onPress={() => void openAttachment(file)}
+                        disabled={isPreviewLoading}
+                        accessibilityLabel={viewable ? 'View receipt image' : 'Open and share receipt'}
+                      >
+                        {isPreviewLoading ? (
+                          <ActivityIndicator size="small" color={primary} />
+                        ) : (
+                          <Text style={[styles.receiptButtonText, { color: primary }]}>
+                            {viewable ? 'View' : 'Open / Share'}
+                          </Text>
+                        )}
+                      </TouchableOpacity>
+                    </View>
+                  );
+                })}
+              </View>
+            ) : null}
 
             {/* Decision section */}
             <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor: inputBorder }]}>
@@ -661,6 +746,35 @@ export default function PaymentRequestDetailsScreen() {
                 </Text>
               </TouchableOpacity>
             </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={previewFile !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={closePreview}
+      >
+        <View style={styles.viewerBackdrop}>
+          <View style={[styles.viewerCard, { backgroundColor: cardBg }]}>
+            <View style={styles.viewerHeader}>
+              <Text style={[styles.viewerTitle, { color: textPrimary }]} numberOfLines={1}>
+                {previewFile?.name || 'Receipt'}
+              </Text>
+              <TouchableOpacity onPress={closePreview} accessibilityLabel="Close preview">
+                <Ionicons name="close-circle" size={26} color={textSecondary} />
+              </TouchableOpacity>
+            </View>
+            {previewUri ? (
+              <Image
+                source={{ uri: previewUri }}
+                style={styles.viewerImage}
+                resizeMode="contain"
+              />
+            ) : (
+              <ActivityIndicator size="large" color={primary} />
+            )}
           </View>
         </View>
       </Modal>
@@ -950,5 +1064,55 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     padding: 4,
+  },
+  receiptRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderTopWidth: 1,
+    paddingVertical: 10,
+  },
+  receiptName: {
+    flex: 1,
+    fontSize: 13,
+  },
+  receiptButton: {
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  receiptButtonText: {
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  viewerBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.7)',
+    justifyContent: 'center',
+    padding: 24,
+  },
+  viewerCard: {
+    borderRadius: 16,
+    padding: 16,
+    maxHeight: '85%',
+  },
+  viewerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
+    gap: 8,
+  },
+  viewerTitle: {
+    flex: 1,
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  viewerImage: {
+    width: '100%',
+    height: 420,
+    borderRadius: 8,
+    backgroundColor: '#00000022',
   },
 });

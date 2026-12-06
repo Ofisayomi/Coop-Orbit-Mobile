@@ -48,6 +48,7 @@ const DashboardScreen = () => {
   const [isLoadingActivities, setIsLoadingActivities] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [accountsError, setAccountsError] = useState<string | null>(null);
+  const [duesOutstanding, setDuesOutstanding] = useState(0);
 
   // Theming helpers
   const bg = isDark ? '#121212' : '#F8F9FB';
@@ -90,10 +91,17 @@ const DashboardScreen = () => {
   const loadDashboardData = useCallback(async () => {
     setAccountsError(null);
     try {
-      const [dashboardStats, accountsList] = await Promise.all([
+      const [dashboardStats, accountsList, paymentAccounts] = await Promise.all([
         AccountService.getDashboardActivities(),
         AccountService.getAccounts().catch(() => [] as AccountDto[]),
+        AccountService.getPaymentAccounts().catch(() => [] as AccountDto[]),
       ]);
+      // Engagement balances mean "owed": the banner totals them across dues accounts.
+      setDuesOutstanding(
+        paymentAccounts
+          .filter((a) => (a.accountType || '').toLowerCase() === 'engagement')
+          .reduce((sum, a) => sum + Math.max(0, a.balance ?? 0), 0),
+      );
 
       const summaries = (dashboardStats?.accountSummaries || (dashboardStats as any)?.AccountSummaries || []) as AccountSummaryDto[];
       const activitiesList = (dashboardStats?.activities || (dashboardStats as any)?.Activities || []) as ActivityDto[];
@@ -113,11 +121,14 @@ const DashboardScreen = () => {
             ? 'cash-outline'
             : accType.includes('saving')
               ? 'wallet-outline'
-              : 'trending-up-outline';
+              : accType.includes('engagement') || accType.includes('dues')
+                ? 'people-outline'
+                : 'trending-up-outline';
 
-          // Loan balances stay positive while owed (disbursement credits,
-          // repayments debit), so a positive loan balance means Outstanding.
-          const isOutstanding = balance < 0 || (accType.includes('loan') && balance > 0);
+          // Loan and engagement (dues) balances stay positive while owed
+          // (disbursement/levy credits, repayments debit), so a positive
+          // balance on either means Outstanding.
+          const isOutstanding = balance < 0 || ((accType.includes('loan') || accType.includes('engagement')) && balance > 0);
           const badgeText = isOutstanding
             ? 'Outstanding'
             : matched?.isActive === false
@@ -148,11 +159,13 @@ const DashboardScreen = () => {
             ? 'cash-outline'
             : accType.includes('saving')
               ? 'wallet-outline'
-              : 'trending-up-outline';
+              : accType.includes('engagement') || accType.includes('dues')
+                ? 'people-outline'
+                : 'trending-up-outline';
 
           const fallbackBalance = account.balance ?? 0;
           const fallbackOutstanding =
-            fallbackBalance < 0 || (accType.includes('loan') && fallbackBalance > 0);
+            fallbackBalance < 0 || ((accType.includes('loan') || accType.includes('engagement')) && fallbackBalance > 0);
 
           return {
             id: account.id,
@@ -198,6 +211,14 @@ const DashboardScreen = () => {
     void loadDashboardData();
   }, [loadDashboardData]);
 
+  const [isPrivilegedUser, setIsPrivilegedUser] = useState(false);
+
+  useEffect(() => {
+    void getCurrentUserRoles()
+      .then((roles) => setIsPrivilegedUser(roles.some((role) => PRIVILEGED_MEMBER_ROLES.includes(role))))
+      .catch(() => setIsPrivilegedUser(false));
+  }, []);
+
   // Members card: a plain member goes straight to their own member details
   // page; privileged roles go to the organization members list first.
   const handleMembersPress = useCallback(async () => {
@@ -242,6 +263,27 @@ const DashboardScreen = () => {
             <Text style={[styles.subHeaderText, { color: textSecondary }]}>Here&apos;s what&apos;s happening with your accounts today.</Text>
           </View>
         </View>
+
+        {/* Outstanding dues banner: lands straight on the pay screen. */}
+        {!isLoadingAccounts && duesOutstanding > 0 && (
+          <TouchableOpacity
+            onPress={() => router.push('/make-payment')}
+            accessibilityRole="button"
+            accessibilityLabel="You owe dues. Tap to clear it with a payment request."
+            style={[styles.duesBanner, { backgroundColor: isDark ? '#78350F' : '#FEF3C7', borderColor: isDark ? '#92400E' : '#FDE68A' }]}
+          >
+            <Ionicons name="alert-circle-outline" size={22} color={isDark ? '#FDE68A' : '#92400E'} />
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.duesBannerTitle, { color: isDark ? '#FDE68A' : '#92400E' }]}>
+                You owe {new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 2 }).format(duesOutstanding)} in dues
+              </Text>
+              <Text style={[styles.duesBannerSub, { color: isDark ? '#FDE68A' : '#92400E' }]}>
+                Tap to clear it with a payment request
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={isDark ? '#FDE68A' : '#92400E'} />
+          </TouchableOpacity>
+        )}
 
         {/* Account Cards */}
         <ScrollView
@@ -316,18 +358,19 @@ const DashboardScreen = () => {
           {[
             { name: 'My Loans', icon: 'list-outline', lightBg: iconBgLight, route: '/loans' },
             { name: 'Payment Requests', icon: 'receipt-outline', lightBg: iconBgMid, route: '/payment-requests' },
-            { name: 'Members', icon: 'id-card-outline', lightBg: iconBgLight, route: '/members' },
+            { name: isPrivilegedUser ? 'Members' : 'Profile', icon: isPrivilegedUser ? 'id-card-outline' : 'person-circle-outline', lightBg: iconBgLight, route: null as string | null },
             { name: 'Guarantor Requests', icon: 'people-outline', lightBg: iconBgMid, route: '/guarantor-requests' },
             { name: 'Reports', icon: 'bar-chart-outline', lightBg: iconBgLight, route: '/(tabs)/reports' },
             { name: 'Help & Support', icon: 'headset-outline', lightBg: iconBgLight, route: '/support-tickets' },
+            ...(isPrivilegedUser ? [{ name: 'Manage', icon: 'settings-outline', lightBg: iconBgMid, route: '/manage' as string | null }] : []),
           ].map((action, index) => (
             <TouchableOpacity
               key={index}
               style={[styles.quickActionItem, { backgroundColor: cardBg }]}
               onPress={() => {
-                if (action.name === 'Members') {
+                if (action.route === null) {
                   void handleMembersPress();
-                } else if (action.route) {
+                } else {
                   router.push(action.route as any);
                 }
               }}
@@ -456,6 +499,23 @@ const styles = StyleSheet.create({
   cardsScroll: {
     marginHorizontal: -20,
     marginBottom: 30,
+  },
+  duesBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderWidth: 1,
+    borderRadius: 16,
+    padding: 16,
+    marginBottom: 24,
+  },
+  duesBannerTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  duesBannerSub: {
+    fontSize: 12,
+    marginTop: 2,
   },
   cardsContainer: {
     paddingHorizontal: 20,

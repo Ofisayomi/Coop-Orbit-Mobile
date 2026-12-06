@@ -1,4 +1,16 @@
+import * as FileSystem from 'expo-file-system/legacy';
+import { Platform } from 'react-native';
+
+import { getValidAccessToken } from './authService';
+import { getOrCreateDeviceId } from './device';
 import { apiClient } from './http-client';
+import {
+  EXCEL_MIME,
+  PDF_MIME,
+  fileNameFromHeaders,
+  mimeTypeFromHeaders,
+  type DownloadedReport,
+} from './report-service';
 
 export interface AccountTypeDto {
   id: string;
@@ -36,6 +48,12 @@ export interface CreateSavingsAccountPayload {
   beneficiaries: string[];
   accountTypeId: string;
   interestRate: number;
+}
+
+export interface CreateEngagementAccountPayload {
+  name: string;
+  description: string;
+  beneficiaries: string[];
 }
 
 export interface AccountDetailDto {
@@ -97,6 +115,17 @@ export interface AccountBalanceDto {
   accountId: string;
   accountName: string;
   balance: number;
+}
+
+export interface OrgMemberAccountBalanceDto {
+  memberId: string;
+  membershipId: string;
+  firstName: string;
+  lastName: string;
+  email: string;
+  membershipType: string;
+  balance: number;
+  hasAccount: boolean;
 }
 
 export interface LoanProductDto {
@@ -228,8 +257,27 @@ export interface PaginatedGuarantorRequestsResponse {
 }
 
 export interface GuarantorInfo {
+  guarantorMemberId?: string;
   guarantorName: string;
   status: string;
+}
+
+export interface LoanActivityDto {
+  activityType: string;
+  details: string;
+  dateCreated: string;
+  actorName: string;
+}
+
+export interface UpdateLoanDetailsPayload {
+  amount?: number;
+  comment?: string;
+  duration?: number;
+}
+
+export interface ReplaceGuarantorPayload {
+  oldGuarantorMemberId: string;
+  newGuarantorMemberId: string;
 }
 
 export interface LoanRequestDto {
@@ -419,6 +467,29 @@ export const AccountService = {
     return response.text();
   },
 
+  async getLoanActivities(id: string): Promise<LoanActivityDto[]> {
+    const response = await apiClient.get(`/loans/${encodeURIComponent(id)}/activities`);
+    if (!response.ok) throw new Error((await response.text()) || 'Unable to load loan history');
+    const data = await response.json();
+    return Array.isArray(data) ? data : [];
+  },
+
+  async updateLoanDetails(id: string, payload: UpdateLoanDetailsPayload): Promise<string> {
+    const response = await apiClient.patch(`/loans/${encodeURIComponent(id)}/details`, {
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) throw new Error((await response.text()) || 'Unable to update loan request');
+    return response.text();
+  },
+
+  async replaceGuarantor(id: string, payload: ReplaceGuarantorPayload): Promise<string> {
+    const response = await apiClient.post(`/loans/${encodeURIComponent(id)}/guarantors/replace`, {
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) throw new Error((await response.text()) || 'Unable to replace guarantor');
+    return response.text();
+  },
+
   // Base URL already ends in `/api`, so this resolves to
   // GET /api/loans/repayment-schedule/{loanId}
   async getRepaymentSchedule(loanId: string): Promise<RepaymentScheduleDto[]> {
@@ -432,6 +503,55 @@ export const AccountService = {
     const response = await apiClient.get(`/transactions/${accountId}/balance`);
     if (response.status === 404) return null;
     return readJson<AccountBalanceDto>(response);
+  },
+
+  async getAccountMemberBalances(accountId: string): Promise<OrgMemberAccountBalanceDto[]> {
+    const response = await apiClient.get(`/accounts/${encodeURIComponent(accountId)}/member-balances`);
+    if (!response.ok) throw new Error((await response.text()) || 'Unable to load member balances');
+    const data = await response.json();
+    return Array.isArray(data) ? data : [];
+  },
+
+  /**
+   * Download the server-generated member-balances file (Excel workbook or PDF)
+   * for one account — the same rows as the on-screen balances table.
+   * Returns a file in the app's documents directory; callers share or move it
+   * with ReportService.saveReportToDevice.
+   */
+  async downloadAccountBalances(accountId: string, format: 'excel' | 'pdf' = 'excel'): Promise<DownloadedReport> {
+    const url = `${process.env.EXPO_PUBLIC_API_BASE_URL ?? ''}/accounts/${encodeURIComponent(accountId)}/member-balances/export?format=${format}`;
+
+    // Fresh token up front (refreshes when expiring); expo-file-system cannot
+    // run the apiClient 401-refresh dance itself.
+    const [token, deviceId] = await Promise.all([getValidAccessToken(), getOrCreateDeviceId()]);
+
+    const downloadDir = FileSystem.documentDirectory ?? FileSystem.cacheDirectory;
+    if (!downloadDir) {
+      throw new Error('No writable storage is available on this device.');
+    }
+    const tempUri = `${downloadDir}balances-download.tmp`;
+
+    const result = await FileSystem.downloadAsync(url, tempUri, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-Device-Id': deviceId,
+        'X-Device-Platform': Platform.OS,
+      },
+    });
+
+    if (result.status !== 200) {
+      await FileSystem.deleteAsync(tempUri, { idempotent: true });
+      throw new Error(result.status === 401 || result.status === 403
+        ? 'Your session has expired. Please sign in again and retry the export.'
+        : 'Unable to export balances. Please try again.');
+    }
+
+    const isPdf = format === 'pdf';
+    const fileName = fileNameFromHeaders(result.headers ?? {}) ?? `account-balances-${Date.now()}.${isPdf ? 'pdf' : 'xlsx'}`;
+    const fileUri = `${downloadDir}${fileName}`;
+    await FileSystem.moveAsync({ from: tempUri, to: fileUri });
+    const mimeType = mimeTypeFromHeaders(result.headers ?? {}) ?? (isPdf ? PDF_MIME : EXCEL_MIME);
+    return { uri: fileUri, fileName, mimeType };
   },
 
   async getDashboardActivities(): Promise<DashboardStatsDto> {
@@ -609,6 +729,14 @@ export const AccountService = {
       body: JSON.stringify(payload),
     });
     if (!response.ok) throw new Error((await response.text()) || 'Unable to create savings account');
+    return response.text();
+  },
+
+  async createEngagementAccount(payload: CreateEngagementAccountPayload): Promise<string> {
+    const response = await apiClient.post('/accounts/engagement', {
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) throw new Error((await response.text()) || 'Unable to create engagement account');
     return response.text();
   },
 

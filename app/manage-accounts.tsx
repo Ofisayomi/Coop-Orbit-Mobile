@@ -216,6 +216,12 @@ const ManageAccountsScreen = () => {
                     <Ionicons name="create-outline" size={20} color={primary} />
                   </TouchableOpacity>
                   <TouchableOpacity
+                    onPress={() => router.push({ pathname: '/account-balances', params: { accountId: account.id } })}
+                    accessibilityLabel={`View balances for ${account.accountName}`}
+                  >
+                    <Ionicons name="people-outline" size={20} color={primary} />
+                  </TouchableOpacity>
+                  <TouchableOpacity
                     onPress={() => confirmDelete(account)}
                     disabled={busyId === account.id}
                     accessibilityLabel={`Delete ${account.accountName}`}

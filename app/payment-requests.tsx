@@ -23,6 +23,12 @@ export interface PaymentRequestAccountDto {
   percentage?: number;
 }
 
+export interface PaymentRequestFileDto {
+  id: string;
+  name?: string | null;
+  contentType?: string | null;
+}
+
 export interface PaymentRequestsDto {
   id: string;
   amount: number;
@@ -34,6 +40,7 @@ export interface PaymentRequestsDto {
   createdAt?: string;
   membershipId?: string;
   requestAccounts?: PaymentRequestAccountDto[];
+  files?: PaymentRequestFileDto[] | null;
 }
 
 export interface PaymentRequestStatsDto {

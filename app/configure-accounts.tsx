@@ -331,8 +331,12 @@ const ConfigureAccountsScreen = () => {
 
   const handleCreateSavings = async (kind: 'savings' | 'engagement') => {
     const rate = Number(savingsRate);
-    if (!savingsName.trim() || !savingsDescription.trim() || !savingsTypeId) {
-      showToast('Enter an account name, description, and account type.', 'warning');
+    // Engagement (dues) accounts have no type picker: the server always
+    // creates them under the Regular account type.
+    if (!savingsName.trim() || !savingsDescription.trim() || (kind === 'savings' && !savingsTypeId)) {
+      showToast(kind === 'savings'
+        ? 'Enter an account name, description, and account type.'
+        : 'Enter an account name and description.', 'warning');
       return;
     }
     if (!Number.isFinite(rate) || rate < 0) {
@@ -346,13 +350,19 @@ const ConfigureAccountsScreen = () => {
 
     setIsSubmitting(true);
     try {
-      const message = await AccountService.createSavingsAccount({
-        name: savingsName.trim(),
-        description: savingsDescription.trim(),
-        beneficiaries: savingsBeneficiaries,
-        accountTypeId: savingsTypeId,
-        interestRate: rate,
-      });
+      const message = kind === 'engagement'
+        ? await AccountService.createEngagementAccount({
+          name: savingsName.trim(),
+          description: savingsDescription.trim(),
+          beneficiaries: savingsBeneficiaries,
+        })
+        : await AccountService.createSavingsAccount({
+          name: savingsName.trim(),
+          description: savingsDescription.trim(),
+          beneficiaries: savingsBeneficiaries,
+          accountTypeId: savingsTypeId,
+          interestRate: rate,
+        });
       showToast(message || `${kind === 'savings' ? 'Savings' : 'Engagement'} account created successfully.`, 'success');
       router.back();
     } catch (error) {
@@ -596,7 +606,9 @@ const ConfigureAccountsScreen = () => {
           <Text style={[styles.cardTitle, styles.cardTitleInline, { color: textPrimary }]}>
             {kind === 'savings' ? 'Savings account settings' : 'Engagement account settings'}
           </Text>
-          <SectionInfo title={kind === 'savings' ? 'Savings account settings' : 'Engagement account settings'} body="Savings and engagement accounts hold member balances and can be linked as dependencies of loan plans, so members must save there before they qualify. The rate set here is the return members earn on these balances." iconColor={primary} dark={isDark} />
+          <SectionInfo title={kind === 'savings' ? 'Savings account settings' : 'Engagement account settings'} body={kind === 'savings'
+            ? 'Savings accounts hold member balances and can be linked as dependencies of loan plans, so members must save there before they qualify. The rate set here is the return members earn on these balances.'
+            : 'Engagement accounts collect member participation dues and levies. No interest, no guarantors — the account type is always Regular.'} iconColor={primary} dark={isDark} />
         </View>
         <Text style={[styles.note, { color: textSecondary, marginBottom: 12 }]}>
           {kind === 'savings'
@@ -607,14 +619,16 @@ const ConfigureAccountsScreen = () => {
           <Text style={[styles.label, { color: textPrimary }]}>Account name *</Text>
           <TextInput
             style={[styles.input, { backgroundColor: inputBg, borderColor: inputBorder, color: textPrimary }]}
-            placeholder={kind === 'savings' ? 'Regular Savings Account' : 'Welfare Engagement Account'}
+            placeholder={kind === 'savings' ? 'Regular Savings Account' : 'e.g. Monthly Welfare Dues'}
             placeholderTextColor={textSecondary}
             value={savingsName}
             onChangeText={setSavingsName}
           />
         </View>
-        <DropDown label="Account type *" value={savingsTypeId} placeholder="Select account type"
-          options={savingsTypeOptions} onSelect={setSavingsTypeId} {...dropdownProps} />
+        {kind === 'savings' && (
+          <DropDown label="Account type *" value={savingsTypeId} placeholder="Select account type"
+            options={savingsTypeOptions} onSelect={setSavingsTypeId} {...dropdownProps} />
+        )}
         <View style={styles.field}>
           <Text style={[styles.label, { color: textPrimary }]}>Description *</Text>
           <TextInput

@@ -125,16 +125,16 @@ export interface DownloadedReport {
   mimeType: string;
 }
 
-const EXCEL_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-const PDF_MIME = 'application/pdf';
+export const EXCEL_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+export const PDF_MIME = 'application/pdf';
 
-function mimeTypeFromHeaders(headers: Record<string, string>): string | null {
+export function mimeTypeFromHeaders(headers: Record<string, string>): string | null {
   const entry = Object.entries(headers).find(([key]) => key.toLowerCase() === 'content-type');
   const mime = entry?.[1]?.split(';')[0]?.trim().toLowerCase();
   return mime ? mime : null;
 }
 
-function fileNameFromHeaders(headers: Record<string, string>): string | null {
+export function fileNameFromHeaders(headers: Record<string, string>): string | null {
   const entry = Object.entries(headers).find(([key]) => key.toLowerCase() === 'content-disposition');
   const match = entry?.[1].match(/filename="?([^";]+)"?/i);
   const name = match?.[1]?.trim();

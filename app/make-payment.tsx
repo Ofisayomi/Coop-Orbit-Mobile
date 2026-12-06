@@ -227,9 +227,12 @@ export default function SplitPaymentScreen() {
   // stay positive while owed (disbursement credits, repayments debit);
   // admin/interest balances go negative while owed (charges debit, payments
   // credit). Savings deposits are intentionally uncapped (undefined).
+  // Loan and engagement (dues) balances stay positive while owed, so both
+  // are capped at the balance. Admin/interest balances go negative while
+  // owed (charges debit, payments credit). Savings deposits are uncapped.
   const getOwedCap = (account: AccountDto): number | undefined => {
     const type = (account.accountType || '').toLowerCase();
-    if (type === 'loan') return Math.max(0, account.balance ?? 0);
+    if (type === 'loan' || type === 'engagement') return Math.max(0, account.balance ?? 0);
     if (type === 'admin' || type === 'interest') return Math.max(0, -(account.balance ?? 0));
     return undefined;
   };
@@ -580,7 +583,7 @@ export default function SplitPaymentScreen() {
                         const owedCap = getOwedCap(account);
                         return owedCap !== undefined && owedCap > 0 ? (
                           <Text style={[styles.splitSub, { color: warningColor }]}>
-                            {account.accountType.toLowerCase() === 'loan' ? 'Loan Amount Due:' : 'Amount Due:'} ₦{owedCap.toLocaleString()}
+                            {account.accountType.toLowerCase() === 'loan' ? 'Loan Amount Due:' : account.accountType.toLowerCase() === 'engagement' ? 'Dues Outstanding:' : 'Amount Due:'} ₦{owedCap.toLocaleString()}
                           </Text>
                         ) : null;
                       })()}

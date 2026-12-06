@@ -7,6 +7,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View
 } from 'react-native';
@@ -14,10 +15,12 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useToast } from '@/context/ToastContext';
 import { useAppPalette } from '@/hooks/use-app-palette';
-import { getCurrentUserRoles } from '@/services/authService';
+import { getCurrentUserId, getCurrentUserRoles } from '@/services/authService';
 import {
   AccountService,
+  type LoanActivityDto,
   type LoanDetailDto,
+  type MemberDto,
   type RepaymentScheduleDto,
 } from '@/services/accountService';
 
@@ -74,6 +77,24 @@ export default function LoanDetailsScreen() {
   const [isScheduleLoading, setIsScheduleLoading] = useState(false);
   const [scheduleError, setScheduleError] = useState<string | null>(null);
   const [showSchedule, setShowSchedule] = useState(false);
+
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null);
+  const [activities, setActivities] = useState<LoanActivityDto[]>([]);
+  const [showHistory, setShowHistory] = useState(false);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
+  const [isHistoryLoading, setIsHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+
+  const [showEditForm, setShowEditForm] = useState(false);
+  const [editAmount, setEditAmount] = useState('');
+  const [editComment, setEditComment] = useState('');
+  const [editDuration, setEditDuration] = useState('');
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+
+  const [replacingMemberId, setReplacingMemberId] = useState<string | null>(null);
+  const [memberSearch, setMemberSearch] = useState('');
+  const [memberResults, setMemberResults] = useState<MemberDto[]>([]);
+  const [isSearchingMembers, setIsSearchingMembers] = useState(false);
 
   // Theme colors (centralized in constants/app-theme.ts via useAppPalette)
   const bg = colors.bg;
@@ -142,7 +163,117 @@ export default function LoanDetailsScreen() {
         setCanCloseLoan(false);
         setCanManageLoans(false);
       });
+    void getCurrentUserId()
+      .then((id) => setCurrentUserId(id))
+      .catch(() => setCurrentUserId(null));
   }, []);
+
+  const loanStatusLower = (loanDetail?.status ?? '').toLowerCase();
+  const isPending = loanStatusLower === 'pending';
+  const isApplicant = !!currentUserId && !!loanDetail?.applicantId &&
+    currentUserId.toLowerCase() === loanDetail.applicantId.toLowerCase();
+
+  const toggleHistory = () => {
+    const next = !showHistory;
+    setShowHistory(next);
+    if (next && !historyLoaded && loanId) {
+      setIsHistoryLoading(true);
+      setHistoryError(null);
+      AccountService.getLoanActivities(loanId)
+        .then((items) => {
+          setActivities(items);
+          setHistoryLoaded(true);
+        })
+        .catch((err) => setHistoryError(err instanceof Error ? err.message : 'Unable to load loan history'))
+        .finally(() => setIsHistoryLoading(false));
+    }
+  };
+
+  const openEditForm = () => {
+    setEditAmount(loanDetail?.amount != null ? String(loanDetail.amount) : '');
+    setEditComment(loanDetail?.loanPurpose ?? '');
+    setEditDuration(loanDetail?.loanDuration != null ? String(loanDetail.loanDuration) : '');
+    setShowEditForm(true);
+  };
+
+  const handleSaveEdit = () => {
+    if (!loanId) return;
+    const payload: { amount?: number; comment?: string; duration?: number } = {};
+    if (editAmount.trim() !== '') {
+      const parsed = Number(editAmount);
+      if (!Number.isFinite(parsed) || parsed <= 0) {
+        showToast('Enter a valid amount.', 'error');
+        return;
+      }
+      payload.amount = parsed;
+    }
+    if (editComment.trim() !== '') payload.comment = editComment.trim();
+    if (editDuration.trim() !== '') {
+      const parsed = Number(editDuration);
+      if (!Number.isInteger(parsed) || parsed < 1) {
+        showToast('Duration must be at least 1 month.', 'error');
+        return;
+      }
+      payload.duration = parsed;
+    }
+    if (Object.keys(payload).length === 0) {
+      showToast('Change at least one field.', 'error');
+      return;
+    }
+    setIsSavingEdit(true);
+    AccountService.updateLoanDetails(loanId, payload)
+      .then((message) => {
+        showToast(message || 'Loan request updated. Guarantors will re-approve changed terms.', 'success');
+        setShowEditForm(false);
+        setHistoryLoaded(false);
+        return fetchDetails();
+      })
+      .catch((err) => showToast(err instanceof Error ? err.message : 'Unable to update loan request.', 'error'))
+      .finally(() => setIsSavingEdit(false));
+  };
+
+  const handleMemberSearch = (query: string) => {
+    setMemberSearch(query);
+    if (!query.trim()) {
+      setMemberResults([]);
+      return;
+    }
+    setIsSearchingMembers(true);
+    AccountService.getMembers({ search: query })
+      .then((res) => setMemberResults(res.items))
+      .catch(() => setMemberResults([]))
+      .finally(() => setIsSearchingMembers(false));
+  };
+
+  const handleReplaceGuarantor = (oldMemberId: string, newMemberId: string, newMemberName: string) => {
+    if (!loanId) return;
+    Alert.alert(
+      'Replace guarantor?',
+      `Replace with ${newMemberName}? They will be notified immediately.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Replace',
+          onPress: () => void (async () => {
+            try {
+              const message = await AccountService.replaceGuarantor(loanId, {
+                oldGuarantorMemberId: oldMemberId,
+                newGuarantorMemberId: newMemberId,
+              });
+              showToast(message || 'Guarantor replaced and notified.', 'success');
+              setReplacingMemberId(null);
+              setMemberSearch('');
+              setMemberResults([]);
+              setHistoryLoaded(false);
+              await fetchDetails();
+            } catch (err) {
+              showToast(err instanceof Error ? err.message : 'Unable to replace guarantor.', 'error');
+            }
+          })(),
+        },
+      ]
+    );
+  };
 
   const fullyRepaid = (loanDetail?.loanBalance ?? 0) <= 0;
   const closeableStatus = ['disbursed', 'active', 'defaulted'].includes((loanDetail?.status ?? '').toLowerCase());
@@ -177,7 +308,6 @@ export default function LoanDetailsScreen() {
     );
   };
 
-  const loanStatusLower = (loanDetail?.status ?? '').toLowerCase();
   const showApproveActions = canManageLoans && (loanStatusLower === 'pending' || loanStatusLower === 'approved');
 
   const handleCloseLoan = () => {
@@ -494,6 +624,71 @@ export default function LoanDetailsScreen() {
             </TouchableOpacity>
           ) : null}
 
+          {isApplicant && isPending ? (
+            <View style={styles.loanActions}>
+              <TouchableOpacity
+                style={[styles.loanActionButton, { backgroundColor: primary }]}
+                onPress={openEditForm}
+              >
+                <Text style={styles.loanActionText}>Edit Request</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+
+          {showEditForm ? (
+            <View style={[styles.editCard, { backgroundColor: inputBg, borderColor }]}>
+              <Text style={[styles.sectionTitle, { color: textPrimary, marginBottom: 12 }]}>Edit Request</Text>
+              <Text style={[styles.editHint, { color: textSecondary }]}>
+                Changes to amount or duration reset guarantor approvals.
+              </Text>
+              <Text style={[styles.inputLabel, { color: textSecondary }]}>Amount (₦)</Text>
+              <TextInput
+                style={[styles.textInput, { backgroundColor: cardBg, borderColor, color: textPrimary }]}
+                keyboardType="numeric"
+                value={editAmount}
+                onChangeText={setEditAmount}
+                placeholder="e.g. 500000"
+                placeholderTextColor={textSecondary}
+              />
+              <Text style={[styles.inputLabel, { color: textSecondary }]}>Purpose</Text>
+              <TextInput
+                style={[styles.textInput, styles.textArea, { backgroundColor: cardBg, borderColor, color: textPrimary }]}
+                multiline
+                value={editComment}
+                onChangeText={setEditComment}
+                placeholder="Why do you need this loan?"
+                placeholderTextColor={textSecondary}
+              />
+              <Text style={[styles.inputLabel, { color: textSecondary }]}>Duration (months)</Text>
+              <TextInput
+                style={[styles.textInput, { backgroundColor: cardBg, borderColor, color: textPrimary }]}
+                keyboardType="numeric"
+                value={editDuration}
+                onChangeText={setEditDuration}
+                placeholder="e.g. 12"
+                placeholderTextColor={textSecondary}
+              />
+              <View style={styles.editActions}>
+                <TouchableOpacity
+                  style={[styles.editCancelButton, { borderColor }]}
+                  onPress={() => setShowEditForm(false)}
+                  disabled={isSavingEdit}
+                >
+                  <Text style={[styles.editCancelText, { color: textPrimary }]}>Cancel</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.editSaveButton, { backgroundColor: primary }, isSavingEdit && styles.disabledButton]}
+                  onPress={handleSaveEdit}
+                  disabled={isSavingEdit}
+                >
+                  {isSavingEdit
+                    ? <ActivityIndicator size="small" color="#FFFFFF" />
+                    : <Text style={styles.editSaveText}>Save Changes</Text>}
+                </TouchableOpacity>
+              </View>
+            </View>
+          ) : null}
+
           {showApproveActions ? (
             <View style={styles.loanActions}>
               {loanStatusLower === 'pending' ? (
@@ -652,12 +847,76 @@ export default function LoanDetailsScreen() {
                         <Text style={common.outlineButtonText}>Remind</Text>
                       </TouchableOpacity>
                     )}
+                    {isPending && isApplicant && guarantor.guarantorMemberId ? (
+                      <TouchableOpacity
+                        style={common.outlineButton}
+                        onPress={() => {
+                          setReplacingMemberId(guarantor.guarantorMemberId as string);
+                          setMemberSearch('');
+                          setMemberResults([]);
+                        }}
+                      >
+                        <Ionicons name="swap-horizontal-outline" size={12} color={primary} />
+                        <Text style={common.outlineButtonText}>Replace</Text>
+                      </TouchableOpacity>
+                    ) : null}
                   </View>
                 </View>
               );
             })}
           </View>
         </View>
+
+        {/* Replace guarantor search panel */}
+        {replacingMemberId !== null ? (
+          <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor }]}>
+            <Text style={[styles.sectionTitle, { color: textPrimary, marginBottom: 4 }]}>Select Replacement</Text>
+            <Text style={[styles.sectionSub, { color: textSecondary, marginBottom: 12 }]}>
+              Search members. The new guarantor is notified immediately.
+            </Text>
+            <TextInput
+              style={[styles.textInput, { backgroundColor: inputBg, borderColor, color: textPrimary, marginBottom: 12 }]}
+              value={memberSearch}
+              onChangeText={handleMemberSearch}
+              placeholder="Search by name..."
+              placeholderTextColor={textSecondary}
+            />
+            {isSearchingMembers ? (
+              <ActivityIndicator size="small" color={primary} />
+            ) : (
+              memberResults
+                .filter((m) => m.id !== replacingMemberId && m.id !== loanDetail?.applicantId)
+                .map((m) => (
+                  <TouchableOpacity
+                    key={m.id}
+                    style={[styles.memberResult, { backgroundColor: inputBg, borderColor }]}
+                    onPress={() => handleReplaceGuarantor(
+                      replacingMemberId,
+                      m.id,
+                      `${m.firstName ?? ''} ${m.lastName ?? ''}`.trim() || 'New guarantor'
+                    )}
+                  >
+                    <Text style={[styles.memberResultName, { color: textPrimary }]}>
+                      {`${m.firstName ?? ''} ${m.lastName ?? ''}`.trim() || 'Unnamed member'}
+                    </Text>
+                    <Text style={[styles.memberResultSub, { color: textSecondary }]}>
+                      {m.membershipId ?? ''}{m.membershipId ? '  •  ' : ''}Member
+                    </Text>
+                  </TouchableOpacity>
+                ))
+            )}
+            <TouchableOpacity
+              style={[styles.editCancelButton, { borderColor, marginTop: 12 }]}
+              onPress={() => {
+                setReplacingMemberId(null);
+                setMemberSearch('');
+                setMemberResults([]);
+              }}
+            >
+              <Text style={[styles.editCancelText, { color: textPrimary }]}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
 
         {/* Loan Purpose & Terms */}
         <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor }]}>
@@ -932,6 +1191,71 @@ export default function LoanDetailsScreen() {
               ))}
             </View>
           )}
+        </View>
+
+        {/* Loan History - lazily loaded only when opened */}
+        <View style={[styles.sectionCard, { backgroundColor: cardBg, borderColor }]}>
+          <View style={styles.sectionHeader}>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.sectionTitle, { color: textPrimary }]}>Loan History</Text>
+              <Text style={[styles.sectionSub, { color: textSecondary }]}>
+                Every action on this loan, and who performed it
+              </Text>
+            </View>
+            <TouchableOpacity
+              style={[styles.refreshScheduleButton, { borderColor: primary }]}
+              onPress={toggleHistory}
+              disabled={isHistoryLoading || !loanId}
+            >
+              <Ionicons
+                name={showHistory ? 'chevron-up' : 'time-outline'}
+                size={12}
+                color={primary}
+              />
+              <Text style={[styles.refreshScheduleButtonText, { color: primary }]}>
+                {showHistory ? 'Hide' : 'Show log'}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {showHistory ? (
+            isHistoryLoading ? (
+              <View style={{ paddingVertical: 16, alignItems: 'center' }}>
+                <ActivityIndicator size="small" color={primary} />
+              </View>
+            ) : historyError ? (
+              <View style={[styles.emptyInline, { backgroundColor: inputBg, borderColor }]}>
+                <Text style={[styles.emptyInlineText, { color: textSecondary }]}>{historyError}</Text>
+                <TouchableOpacity onPress={toggleHistory}>
+                  <Text style={[styles.scheduleRetryText, { color: primary }]}>Retry</Text>
+                </TouchableOpacity>
+              </View>
+            ) : activities.length === 0 ? (
+              <View style={[styles.emptyInline, { backgroundColor: inputBg, borderColor }]}>
+                <Ionicons name="receipt-outline" size={22} color={textSecondary} />
+                <Text style={[styles.emptyInlineText, { color: textSecondary }]}>
+                  No history recorded for this loan yet.
+                </Text>
+              </View>
+            ) : (
+              <View style={{ gap: 14 }}>
+                {activities.map((act, idx) => (
+                  <View key={idx} style={[styles.historyItem, { borderBottomColor: borderColor, borderBottomWidth: idx === activities.length - 1 ? 0 : 1 }]}>
+                    <View style={[styles.stepIconContainer, { backgroundColor: primary + '15' }]}>
+                      <Ionicons name="ellipse-outline" size={16} color={primary} />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.stepTitle, { color: textPrimary }]}>{act.activityType}</Text>
+                      <Text style={[styles.stepDesc, { color: textSecondary }]}>{act.details}</Text>
+                      <Text style={[styles.historyMeta, { color: textSecondary }]}>
+                        {act.actorName ? `${act.actorName}  •  ` : ''}{formatDate(act.dateCreated)}
+                      </Text>
+                    </View>
+                  </View>
+                ))}
+              </View>
+            )
+          ) : null}
         </View>
 
         {/* Next Steps Guidance (Web flow) */}
@@ -1275,6 +1599,88 @@ const styles = StyleSheet.create({
     padding: 14,
     alignItems: 'center',
     gap: 6,
+  },
+  historyItem: {
+    flexDirection: 'row',
+    gap: 12,
+    alignItems: 'flex-start',
+    paddingBottom: 14,
+  },
+  historyMeta: {
+    fontSize: 11,
+    marginTop: 4,
+  },
+  editCard: {
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 16,
+    marginTop: 12,
+  },
+  editHint: {
+    fontSize: 12,
+    marginBottom: 12,
+    lineHeight: 17,
+  },
+  inputLabel: {
+    fontSize: 12,
+    fontWeight: '700',
+    marginTop: 10,
+    marginBottom: 4,
+  },
+  textInput: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+  },
+  textArea: {
+    minHeight: 70,
+    textAlignVertical: 'top',
+  },
+  editActions: {
+    flexDirection: 'row',
+    gap: 10,
+    marginTop: 14,
+  },
+  editCancelButton: {
+    flex: 1,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingVertical: 11,
+    alignItems: 'center',
+  },
+  editCancelText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  editSaveButton: {
+    flex: 1,
+    borderRadius: 10,
+    paddingVertical: 11,
+    alignItems: 'center',
+  },
+  editSaveText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  disabledButton: {
+    opacity: 0.6,
+  },
+  memberResult: {
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 12,
+    marginBottom: 8,
+  },
+  memberResultName: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  memberResultSub: {
+    fontSize: 12,
+    marginTop: 2,
   },
   emptyInlineText: {
     fontSize: 12,
