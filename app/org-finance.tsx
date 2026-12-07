@@ -306,7 +306,7 @@ export default function OrgFinanceScreen() {
           <Ionicons name="chevron-back" size={20} color={textPrimary} />
         </TouchableOpacity>
         <View style={{ flex: 1 }}>
-          <Text style={[styles.title, { color: textPrimary }]}>Org Finance</Text>
+          <Text style={[styles.title, { color: textPrimary }]}>Finance</Text>
           <Text style={[styles.subtitle, { color: textSecondary }]}>Income and spending, with maker-checker approval.</Text>
         </View>
         {section === 'entries' && (
@@ -464,45 +464,45 @@ export default function OrgFinanceScreen() {
       ) : (
         <ScrollView contentContainerStyle={{ paddingHorizontal: 16, paddingBottom: 32 }} keyboardShouldPersistTaps="handled">
           <PnlErrorBoundary tint={primary} onRetry={() => void loadPnl()}>
-          <View style={[styles.card, { backgroundColor: cardBg, borderColor: inputBorder }]}>
-            <View style={styles.pnlRow}>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.inputLabel, { color: textSecondary }]}>From</Text>
-                <TextInput style={[styles.input, { backgroundColor: inputBg, borderColor: inputBorder, color: textPrimary }]} value={pnlFrom} onChangeText={setPnlFrom} placeholder="YYYY-MM-DD" />
+            <View style={[styles.card, { backgroundColor: cardBg, borderColor: inputBorder }]}>
+              <View style={styles.pnlRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.inputLabel, { color: textSecondary }]}>From</Text>
+                  <TextInput style={[styles.input, { backgroundColor: inputBg, borderColor: inputBorder, color: textPrimary }]} value={pnlFrom} onChangeText={setPnlFrom} placeholder="YYYY-MM-DD" />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.inputLabel, { color: textSecondary }]}>To</Text>
+                  <TextInput style={[styles.input, { backgroundColor: inputBg, borderColor: inputBorder, color: textPrimary }]} value={pnlTo} onChangeText={setPnlTo} placeholder="YYYY-MM-DD" />
+                </View>
               </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.inputLabel, { color: textSecondary }]}>To</Text>
-                <TextInput style={[styles.input, { backgroundColor: inputBg, borderColor: inputBorder, color: textPrimary }]} value={pnlTo} onChangeText={setPnlTo} placeholder="YYYY-MM-DD" />
-              </View>
+              <TouchableOpacity style={[styles.primaryButton, { backgroundColor: primary, marginTop: 12 }]} onPress={() => void loadPnl()} disabled={isPnlLoading}>
+                {isPnlLoading ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Text style={styles.primaryButtonText}>Load report</Text>}
+              </TouchableOpacity>
             </View>
-            <TouchableOpacity style={[styles.primaryButton, { backgroundColor: primary, marginTop: 12 }]} onPress={() => void loadPnl()} disabled={isPnlLoading}>
-              {isPnlLoading ? <ActivityIndicator size="small" color="#FFFFFF" /> : <Text style={styles.primaryButtonText}>Load report</Text>}
-            </TouchableOpacity>
-          </View>
 
-          {pnl && (
-            <View style={[styles.card, { backgroundColor: cardBg, borderColor: inputBorder, marginTop: 12 }]}>
-              <Text style={[styles.plHeading, { color: '#047857' }]}>INCOME — {formatNaira(pnl.totalIncome)}</Text>
-              {pnl.incomeLines.map((l) => (
-                <View key={l.label} style={styles.plRow}>
-                  <Text style={[styles.plLabel, { color: textSecondary }]}>{l.label}</Text>
-                  <Text style={[styles.plValue, { color: textPrimary }]}>{formatNaira(l.amount)}</Text>
+            {pnl && (
+              <View style={[styles.card, { backgroundColor: cardBg, borderColor: inputBorder, marginTop: 12 }]}>
+                <Text style={[styles.plHeading, { color: '#047857' }]}>INCOME — {formatNaira(pnl.totalIncome)}</Text>
+                {pnl.incomeLines.map((l) => (
+                  <View key={l.label} style={styles.plRow}>
+                    <Text style={[styles.plLabel, { color: textSecondary }]}>{l.label}</Text>
+                    <Text style={[styles.plValue, { color: textPrimary }]}>{formatNaira(l.amount)}</Text>
+                  </View>
+                ))}
+                <Text style={[styles.plHeading, { color: '#DC2626', marginTop: 12 }]}>EXPENDITURE — {formatNaira(pnl.totalExpenses)}</Text>
+                {pnl.expenseLines.length === 0 && <Text style={[styles.hint, { color: textSecondary }]}>No expenditure in this period.</Text>}
+                {pnl.expenseLines.map((l) => (
+                  <View key={l.label} style={styles.plRow}>
+                    <Text style={[styles.plLabel, { color: textSecondary }]}>{l.label}</Text>
+                    <Text style={[styles.plValue, { color: textPrimary }]}>{formatNaira(l.amount)}</Text>
+                  </View>
+                ))}
+                <View style={[styles.netBox, { backgroundColor: pnl.netSurplus >= 0 ? '#D1FAE5' : '#FEE2E2' }]}>
+                  <Text style={styles.netLabel}>NET {pnl.netSurplus >= 0 ? 'SURPLUS' : 'DEFICIT'}</Text>
+                  <Text style={[styles.netValue, { color: pnl.netSurplus >= 0 ? '#047857' : '#DC2626' }]}>{formatNaira(pnl.netSurplus)}</Text>
                 </View>
-              ))}
-              <Text style={[styles.plHeading, { color: '#DC2626', marginTop: 12 }]}>EXPENDITURE — {formatNaira(pnl.totalExpenses)}</Text>
-              {pnl.expenseLines.length === 0 && <Text style={[styles.hint, { color: textSecondary }]}>No expenditure in this period.</Text>}
-              {pnl.expenseLines.map((l) => (
-                <View key={l.label} style={styles.plRow}>
-                  <Text style={[styles.plLabel, { color: textSecondary }]}>{l.label}</Text>
-                  <Text style={[styles.plValue, { color: textPrimary }]}>{formatNaira(l.amount)}</Text>
-                </View>
-              ))}
-              <View style={[styles.netBox, { backgroundColor: pnl.netSurplus >= 0 ? '#D1FAE5' : '#FEE2E2' }]}>
-                <Text style={styles.netLabel}>NET {pnl.netSurplus >= 0 ? 'SURPLUS' : 'DEFICIT'}</Text>
-                <Text style={[styles.netValue, { color: pnl.netSurplus >= 0 ? '#047857' : '#DC2626' }]}>{formatNaira(pnl.netSurplus)}</Text>
               </View>
-            </View>
-          )}
+            )}
           </PnlErrorBoundary>
         </ScrollView>
       )}

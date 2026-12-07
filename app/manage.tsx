@@ -20,61 +20,61 @@ const ACTIONS: {
   icon: keyof typeof Ionicons.glyphMap;
   route: string;
 }[] = [
-  {
-    title: 'Members',
-    subtitle: 'View every member and their details',
-    icon: 'id-card-outline',
-    route: '/members',
-  },
-  {
-    title: 'Manage Accounts',
-    subtitle: 'View, edit, activate, or delete accounts',
-    icon: 'wallet-outline',
-    route: '/manage-accounts',
-  },
-  {
-    title: 'Account Balances',
-    subtitle: 'Per-member balances on any account, with export',
-    icon: 'people-outline',
-    route: '/account-balances',
-  },
-  {
-    title: 'Bank Accounts',
-    subtitle: 'Accounts members pay into, shown on the payment screen',
-    icon: 'business-outline',
-    route: '/bank-accounts',
-  },
-  {
-    title: 'Configure Accounts',
-    subtitle: 'Loan, savings, and engagement products with eligibility and guarantor rules',
-    icon: 'options-outline',
-    route: '/configure-accounts',
-  },
-  {
-    title: 'Payment Requests',
-    subtitle: 'Review and approve member payment requests',
-    icon: 'receipt-outline',
-    route: '/payment-requests',
-  },
-  {
-    title: 'Org Finance',
-    subtitle: 'Cooperative income, spending, approvals, and P&L',
-    icon: 'briefcase-outline',
-    route: '/org-finance',
-  },
-  {
-    title: 'Guarantor Requests',
-    subtitle: 'See requests awaiting guarantors',
-    icon: 'people-circle-outline',
-    route: '/guarantor-requests',
-  },
-  {
-    title: 'Member Support',
-    subtitle: 'Respond to member support tickets',
-    icon: 'headset-outline',
-    route: '/support-tickets',
-  },
-];
+    {
+      title: 'Members',
+      subtitle: 'View every member and their details',
+      icon: 'id-card-outline',
+      route: '/members',
+    },
+    {
+      title: 'Manage Accounts',
+      subtitle: 'View, edit, activate, or delete accounts',
+      icon: 'wallet-outline',
+      route: '/manage-accounts',
+    },
+    {
+      title: 'Account Balances',
+      subtitle: 'Per-member balances on any account, with export',
+      icon: 'people-outline',
+      route: '/account-balances',
+    },
+    {
+      title: 'Bank Accounts',
+      subtitle: 'Accounts members pay into, shown on the payment screen',
+      icon: 'business-outline',
+      route: '/bank-accounts',
+    },
+    {
+      title: 'Configure Accounts',
+      subtitle: 'Loan, savings, and engagement products with eligibility and guarantor rules',
+      icon: 'options-outline',
+      route: '/configure-accounts',
+    },
+    {
+      title: 'Payment Requests',
+      subtitle: 'Review and approve member payment requests',
+      icon: 'receipt-outline',
+      route: '/payment-requests',
+    },
+    {
+      title: 'Finance',
+      subtitle: 'Cooperative income, spending, approvals, and P&L',
+      icon: 'briefcase-outline',
+      route: '/org-finance',
+    },
+    {
+      title: 'Guarantor Requests',
+      subtitle: 'See requests awaiting guarantors',
+      icon: 'people-circle-outline',
+      route: '/guarantor-requests',
+    },
+    {
+      title: 'Member Support',
+      subtitle: 'Respond to member support tickets',
+      icon: 'headset-outline',
+      route: '/support-tickets',
+    },
+  ];
 
 export default function ManageScreen() {
   const router = useRouter();
