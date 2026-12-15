@@ -15,7 +15,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useToast } from '@/context/ToastContext';
 import { useAppPalette } from '@/hooks/use-app-palette';
-import { getCurrentUserRoles, PRIVILEGED_MEMBER_ROLES } from '@/services/authService';
+import { RoleService } from '@/services/role-service';
 import {
   AccountService,
   type AccountDto,
@@ -58,8 +58,8 @@ export default function AccountBalancesScreen() {
   const [exporting, setExporting] = useState<'excel' | 'pdf' | null>(null);
 
   useEffect(() => {
-    void getCurrentUserRoles()
-      .then((roles) => setAuthorized(roles.some((role) => PRIVILEGED_MEMBER_ROLES.includes(role))))
+    void RoleService.getMyPermissions()
+      .then((perms) => setAuthorized(perms.includes('balance.viewall')))
       .catch(() => setAuthorized(false));
   }, []);
 

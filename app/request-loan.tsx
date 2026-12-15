@@ -18,7 +18,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { DatePickerField } from '@/components/date-picker-field';
 import { useToast } from '@/context/ToastContext';
 import { useAppPalette } from '@/hooks/use-app-palette';
-import { AccountService, type LoanProductDto } from '@/services/accountService';
+import { AccountService, type LoanProductDto, type UserSearchDto } from '@/services/accountService';
+import { RoleService } from '@/services/role-service';
 
 interface Guarantor {
   id: string;
@@ -93,6 +94,14 @@ const RequestLoanScreen = () => {
   const [guarantorError, setGuarantorError] = useState<string | null>(null);
   const [showFeeConsent, setShowFeeConsent] = useState(false);
   const [feeAccepted, setFeeAccepted] = useState(false);
+  const [canFileForOthers, setCanFileForOthers] = useState(false);
+  const [forMember, setForMember] = useState(false);
+  const [memberQuery, setMemberQuery] = useState('');
+  const [memberResults, setMemberResults] = useState<UserSearchDto[]>([]);
+  const [selectedMember, setSelectedMember] = useState<UserSearchDto | null>(null);
+  const [isSearchingMembers, setIsSearchingMembers] = useState(false);
+  const [interestPrepaid, setInterestPrepaid] = useState(false);
+  const [adminFeePrepaid, setAdminFeePrepaid] = useState(false);
 
   const STANDARD_DURATIONS = useMemo(() => [3, 6, 9, 12, 18, 24], []);
 
@@ -172,6 +181,12 @@ const RequestLoanScreen = () => {
       try {
         const products = await AccountService.getLoanProducts();
         setLoanProducts(products);
+        try {
+          const perms = await RoleService.getMyPermissions();
+          setCanFileForOthers(perms.includes('loan.migrate'));
+        } catch {
+          setCanFileForOthers(false);
+        }
       } catch {
         setLoadError('Unable to load loan products. Please try again.');
       } finally {
@@ -247,13 +262,35 @@ const RequestLoanScreen = () => {
       return;
     }
     if (!startDate || Number.isNaN(Date.parse(startDate))) {
-      showToast('Please pick a preferred start date.', 'warning');
+      showToast(forMember ? 'Please pick the date the loan was taken.' : 'Please pick a preferred start date.', 'warning');
       return;
+    }
+    if (forMember) {
+      if (!selectedMember) {
+        showToast('Please search for and select the member this loan is for.', 'warning');
+        return;
+      }
+      if (startDate > new Date().toISOString().slice(0, 10)) {
+        showToast('The loan taken date cannot be in the future.', 'warning');
+        return;
+      }
     }
 
     // Validation passed: force the non-refundable processing-fee consent step.
     setFeeAccepted(false);
     setShowFeeConsent(true);
+  };
+
+  const searchMembers = async () => {
+    if (!memberQuery.trim()) return;
+    setIsSearchingMembers(true);
+    try {
+      setMemberResults(await AccountService.searchMembers(memberQuery.trim()));
+    } catch {
+      showToast('Member search failed.', 'warning');
+    } finally {
+      setIsSearchingMembers(false);
+    }
   };
 
   const submitLoanRequest = async () => {
@@ -270,6 +307,14 @@ const RequestLoanScreen = () => {
         preferredStartDate: new Date(startDate).toISOString(),
         comment: purpose.trim(),
         duration: Number(duration),
+        ...(forMember && selectedMember
+          ? {
+              memberId: selectedMember.id,
+              takenDate: new Date(startDate).toISOString(),
+              interestPrepaid,
+              adminFeePrepaid,
+            }
+          : {}),
       });
       showToast(message || 'Loan request submitted.', 'success');
       router.back();
@@ -305,6 +350,63 @@ const RequestLoanScreen = () => {
 
           {isLoading ? <ActivityIndicator style={styles.loadingIndicator} color={primary} /> : null}
           {loadError ? <Text style={styles.errorText}>{loadError}</Text> : null}
+
+          {canFileForOthers && (
+            <View style={[styles.section, { backgroundColor: cardBg, marginBottom: 24 }]}>
+              <TouchableOpacity
+                style={styles.checkRow}
+                activeOpacity={0.7}
+                onPress={() => {
+                  setForMember((prev) => !prev);
+                  setSelectedMember(null);
+                  setMemberQuery('');
+                  setMemberResults([]);
+                }}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: forMember }}
+              >
+                <View style={[styles.consentCheckbox, { borderColor: forMember ? primary : inputBorder, backgroundColor: forMember ? primary : 'transparent' }]}>
+                  {forMember && <Ionicons name="checkmark" size={16} color="#FFFFFF" />}
+                </View>
+                <Text style={[styles.checkText, { color: textPrimary }]}>
+                  Requesting for a member (migrate an active loan)
+                </Text>
+              </TouchableOpacity>
+              {forMember && (
+                <View style={{ marginTop: 12, gap: 8 }}>
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <TextInput
+                      style={[styles.input, { backgroundColor: inputBg, borderColor: inputBorder, color: textPrimary, flex: 1 }]}
+                      value={memberQuery}
+                      onChangeText={setMemberQuery}
+                      placeholder="Search name, username, email"
+                      placeholderTextColor={textSecondary}
+                      onSubmitEditing={searchMembers}
+                      returnKeyType="search"
+                    />
+                    <TouchableOpacity style={[styles.searchButton, { backgroundColor: primary }]} onPress={searchMembers} disabled={isSearchingMembers}>
+                      {isSearchingMembers
+                        ? <ActivityIndicator color="#FFFFFF" size="small" />
+                        : <Text style={styles.searchButtonText}>Search</Text>}
+                    </TouchableOpacity>
+                  </View>
+                  {memberResults.map((m) => (
+                    <TouchableOpacity key={m.id} style={styles.memberResult} onPress={() => { setSelectedMember(m); setMemberResults([]); setMemberQuery(''); }}>
+                      <Text style={[styles.memberResultName, { color: textPrimary }]}>
+                        {[m.firstName, m.lastName].filter(Boolean).join(' ') || m.membershipId || m.id}
+                      </Text>
+                      {!!m.email && <Text style={[styles.memberResultMeta, { color: textSecondary }]}>{m.email}</Text>}
+                    </TouchableOpacity>
+                  ))}
+                  {selectedMember && (
+                    <Text style={[styles.filingFor, { color: primary }]}>
+                      Filing for: {[selectedMember.firstName, selectedMember.lastName].filter(Boolean).join(' ') || selectedMember.id}
+                    </Text>
+                  )}
+                </View>
+              )}
+            </View>
+          )}
 
           {/* Section 1: Loan Details */}
           <View style={[styles.section, { backgroundColor: cardBg, marginBottom: 24, zIndex: 2000 }]}>
@@ -410,7 +512,7 @@ const RequestLoanScreen = () => {
 
             {/* Preferred Start Date */}
             <View style={styles.formGroup}>
-              <Text style={[styles.label, { color: textPrimary }]}>Preferred Start Date</Text>
+              <Text style={[styles.label, { color: textPrimary }]}>{forMember ? 'Loan Taken Date' : 'Preferred Start Date'}</Text>
               <DatePickerField
                 value={startDate}
                 onChange={setStartDate}
@@ -572,28 +674,69 @@ const RequestLoanScreen = () => {
             <View style={[styles.consentIcon, { backgroundColor: isDark ? '#2D3748' : '#EFF6FF' }]}>
               <Ionicons name="receipt-outline" size={28} color={primary} />
             </View>
-            <Text style={[styles.consentTitle, { color: textPrimary }]}>Processing Fee Consent</Text>
-            <Text style={[styles.consentBody, { color: textSecondary }]}>
-              This {selectedLoanProduct?.loanName ?? 'loan'} application carries a processing (admin) fee of{' '}
-              <Text style={[styles.consentAmount, { color: textPrimary }]}>
-                {new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 2 }).format(selectedLoanProduct?.processingFee ?? 0)}
+            <Text style={[styles.consentTitle, { color: textPrimary }]}>{forMember ? 'Confirm Migrated Loan' : 'Processing Fee Consent'}</Text>
+            {forMember && selectedMember && (
+              <Text style={[styles.consentBody, { color: textPrimary, fontWeight: '700' }]}>
+                Filing for {[selectedMember.firstName, selectedMember.lastName].filter(Boolean).join(' ') || selectedMember.id} · taken on {startDate}.
               </Text>
-              . The fee is non-refundable once your application is submitted, whether or not the loan is approved.
-            </Text>
-            <TouchableOpacity
-              style={styles.consentCheckRow}
-              activeOpacity={0.7}
-              onPress={() => setFeeAccepted((prev) => !prev)}
-              accessibilityRole="checkbox"
-              accessibilityState={{ checked: feeAccepted }}
-            >
-              <View style={[styles.consentCheckbox, { borderColor: feeAccepted ? primary : inputBorder, backgroundColor: feeAccepted ? primary : 'transparent' }]}>
-                {feeAccepted && <Ionicons name="checkmark" size={16} color="#FFFFFF" />}
-              </View>
-              <Text style={[styles.consentCheckText, { color: textPrimary }]}>
-                I understand and accept the non-refundable processing fee.
+            )}
+            {!adminFeePrepaid && (
+              <Text style={[styles.consentBody, { color: textSecondary }]}>
+                This {selectedLoanProduct?.loanName ?? 'loan'} application carries a processing (admin) fee of{' '}
+                <Text style={[styles.consentAmount, { color: textPrimary }]}>
+                  {new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 2 }).format(selectedLoanProduct?.processingFee ?? 0)}
+                </Text>
+                . The fee is non-refundable once {forMember ? 'the member’s' : 'your'} application is submitted, whether or not the loan is approved.
               </Text>
-            </TouchableOpacity>
+            )}
+            {!adminFeePrepaid && (
+              <TouchableOpacity
+                style={styles.consentCheckRow}
+                activeOpacity={0.7}
+                onPress={() => setFeeAccepted((prev) => !prev)}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: feeAccepted }}
+              >
+                <View style={[styles.consentCheckbox, { borderColor: feeAccepted ? primary : inputBorder, backgroundColor: feeAccepted ? primary : 'transparent' }]}>
+                  {feeAccepted && <Ionicons name="checkmark" size={16} color="#FFFFFF" />}
+                </View>
+                <Text style={[styles.consentCheckText, { color: textPrimary }]}>
+                  {forMember ? 'The member understands and accepts the non-refundable processing fee.' : 'I understand and accept the non-refundable processing fee.'}
+                </Text>
+              </TouchableOpacity>
+            )}
+            {forMember && (
+              <>
+                <TouchableOpacity
+                  style={styles.consentCheckRow}
+                  activeOpacity={0.7}
+                  onPress={() => setInterestPrepaid((prev) => !prev)}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: interestPrepaid }}
+                >
+                  <View style={[styles.consentCheckbox, { borderColor: interestPrepaid ? primary : inputBorder, backgroundColor: interestPrepaid ? primary : 'transparent' }]}>
+                    {interestPrepaid && <Ionicons name="checkmark" size={16} color="#FFFFFF" />}
+                  </View>
+                  <Text style={[styles.consentCheckText, { color: textPrimary }]}>
+                    Interest on this loan has already been paid, so no interest transaction should be created.
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.consentCheckRow}
+                  activeOpacity={0.7}
+                  onPress={() => setAdminFeePrepaid((prev) => !prev)}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: adminFeePrepaid }}
+                >
+                  <View style={[styles.consentCheckbox, { borderColor: adminFeePrepaid ? primary : inputBorder, backgroundColor: adminFeePrepaid ? primary : 'transparent' }]}>
+                    {adminFeePrepaid && <Ionicons name="checkmark" size={16} color="#FFFFFF" />}
+                  </View>
+                  <Text style={[styles.consentCheckText, { color: textPrimary }]}>
+                    Dues / admin fees for this loan have already been paid, so no admin-fee transaction should be created.
+                  </Text>
+                </TouchableOpacity>
+              </>
+            )}
             <View style={styles.consentButtons}>
               <TouchableOpacity
                 style={[styles.consentButton, styles.consentCancel, { borderColor: inputBorder }]}
@@ -602,8 +745,8 @@ const RequestLoanScreen = () => {
                 <Text style={[styles.consentCancelText, { color: textSecondary }]}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.consentButton, { backgroundColor: primary }, !feeAccepted && styles.submitButtonDisabled]}
-                disabled={!feeAccepted || isSubmitting}
+                style={[styles.consentButton, { backgroundColor: primary }, !(forMember ? adminFeePrepaid || feeAccepted : feeAccepted) && styles.submitButtonDisabled]}
+                disabled={!(forMember ? adminFeePrepaid || feeAccepted : feeAccepted) || isSubmitting}
                 onPress={() => void submitLoanRequest()}
               >
                 {isSubmitting
@@ -937,6 +1080,50 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     gap: 10,
     marginBottom: 20,
+  },
+  checkRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  checkText: {
+    flex: 1,
+    fontSize: 14,
+    fontWeight: '700',
+    lineHeight: 20,
+  },
+  input: {
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontSize: 14,
+  },
+  searchButton: {
+    borderRadius: 10,
+    paddingHorizontal: 16,
+    justifyContent: 'center',
+  },
+  searchButtonText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  memberResult: {
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: '#E5E7EB',
+  },
+  memberResultName: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  memberResultMeta: {
+    fontSize: 12,
+  },
+  filingFor: {
+    fontSize: 14,
+    fontWeight: '700',
   },
   consentCheckbox: {
     width: 24,

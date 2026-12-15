@@ -698,6 +698,10 @@ export const AccountService = {
     preferredStartDate: string;
     comment: string;
     duration: number;
+    memberId?: string;
+    takenDate?: string;
+    interestPrepaid?: boolean;
+    adminFeePrepaid?: boolean;
   }): Promise<string> {
     const response = await apiClient.post('/accounts/loan-request', {
       body: JSON.stringify(payload),

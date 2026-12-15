@@ -16,7 +16,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useToast } from '@/context/ToastContext';
 import { useAppPalette } from '@/hooks/use-app-palette';
-import { getCurrentUserRoles, PRIVILEGED_MEMBER_ROLES } from '@/services/authService';
+import { RoleService } from '@/services/role-service';
 import {
   OrgFinanceService,
   type OrgFinanceRequestDto,
@@ -142,11 +142,12 @@ export default function OrgFinanceScreen() {
   const [isPnlLoading, setIsPnlLoading] = useState(false);
 
   useEffect(() => {
-    void getCurrentUserRoles()
-      .then((roles) => {
-        const privileged = roles.some((role) => PRIVILEGED_MEMBER_ROLES.includes(role));
-        setAuthorized(privileged);
-        setCanApprove(roles.some((role) => role === 'Admin' || role === 'Accountant'));
+    void RoleService.getMyPermissions()
+      .then((perms) => {
+        setAuthorized(
+          perms.includes('orgfin.submit') || perms.includes('orgfin.approve') || perms.includes('orgfin.pnl.view'),
+        );
+        setCanApprove(perms.includes('orgfin.approve'));
       })
       .catch(() => setAuthorized(false));
   }, []);

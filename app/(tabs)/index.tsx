@@ -18,11 +18,10 @@ import { useAppTheme } from '@/context/ThemeContext';
 import { AccountService, type AccountDto, type AccountSummaryDto, type ActivityDto } from '@/services/accountService';
 import {
   getCurrentUserId,
-  getCurrentUserRoles,
   getStoredTokens,
   getValidAccessToken,
-  PRIVILEGED_MEMBER_ROLES,
 } from '@/services/authService';
+import { RoleService, getIsStaff } from '@/services/role-service';
 import { registerDeviceTokenWithBackend } from '@/services/expo-notification';
 
 const { width } = Dimensions.get('window');
@@ -214,23 +213,22 @@ const DashboardScreen = () => {
   const [isPrivilegedUser, setIsPrivilegedUser] = useState(false);
 
   useEffect(() => {
-    void getCurrentUserRoles()
-      .then((roles) => setIsPrivilegedUser(roles.some((role) => PRIVILEGED_MEMBER_ROLES.includes(role))))
+    void getIsStaff()
+      .then(setIsPrivilegedUser)
       .catch(() => setIsPrivilegedUser(false));
   }, []);
 
   // Members card: a plain member goes straight to their own member details
-  // page; privileged roles go to the organization members list first.
+  // page; staff who can view members go to the organization members list first.
   const handleMembersPress = useCallback(async () => {
     try {
-      const [roles, userId] = await Promise.all([getCurrentUserRoles(), getCurrentUserId()]);
-      const isPrivileged = roles.some((role) => PRIVILEGED_MEMBER_ROLES.includes(role));
-      if (!isPrivileged && userId) {
+      const [perms, userId] = await Promise.all([RoleService.getMyPermissions(), getCurrentUserId()]);
+      if (!perms.includes('member.view') && userId) {
         router.push({ pathname: '/member-details', params: { id: userId } });
         return;
       }
     } catch {
-      // Fall through to the members list on any role lookup failure.
+      // Fall through to the members list on any permission lookup failure.
     }
     router.push('/members');
   }, [router]);

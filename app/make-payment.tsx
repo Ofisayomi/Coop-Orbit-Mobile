@@ -57,7 +57,7 @@ export default function SplitPaymentScreen() {
   const [isSearchingMembers, setIsSearchingMembers] = useState(false);
   const [selectedMember, setSelectedMember] = useState<UserSearchDto | null>(null);
 
-  const [totalTransferStr, setTotalTransferStr] = useState('');
+  // Total is derived from the per-account amounts below, not typed separately.
   // Transaction date defaults to today; the picker lets the user backdate it
   // (e.g. recording a transfer made earlier). Future dates are not allowed.
   const [transactionDate, setTransactionDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -101,17 +101,15 @@ export default function SplitPaymentScreen() {
   const primary = colors.primary;
   const warningColor = colors.warning;
 
-  // Derived Calculations
-  const totalTransfer = parseFloat(totalTransferStr.replace(/,/g, '')) || 0;
+  // Derived Calculations — total follows what was typed per account.
   const totalAllocated: number = Object.values<string>(allocations).reduce((acc: number, val: string) => {
     const num = parseFloat(val.replace(/,/g, '')) || 0;
     return acc + num;
   }, 0);
 
-  const remaining = totalTransfer - totalAllocated;
-  const isBalanced = totalTransfer > 0 && remaining === 0;
-  const isOverAllocated = remaining < 0;
-  const allocationPercent = totalTransfer > 0 ? Math.min(100, (totalAllocated / totalTransfer) * 100) : 0;
+  const totalTransfer = totalAllocated;
+  const isBalanced = totalAllocated > 0;
+  const allocationPercent = totalAllocated > 0 ? 100 : 0;
 
   // 1. Check User Roles from Token
   useEffect(() => {
@@ -255,11 +253,6 @@ export default function SplitPaymentScreen() {
   const autoFillAccount = (id: string, cap?: number) => {
     if (cap !== undefined) {
       handleAllocationChange(id, String(cap), cap);
-    } else {
-      if (remaining <= 0) return;
-      const currentVal = parseFloat(allocations[id] || '0') || 0;
-      const proposed = currentVal + remaining;
-      handleAllocationChange(id, String(proposed));
     }
   };
 
@@ -277,8 +270,8 @@ export default function SplitPaymentScreen() {
   };
 
   const submitPayment = () => {
-    if (!isBalanced || totalTransfer <= 0) {
-      toast.showToast('Please ensure total allocated matches the transfer amount exactly.', 'warning');
+    if (!isBalanced) {
+      toast.showToast('Type the amount you transferred into each account below.', 'warning');
       return;
     }
 
@@ -461,34 +454,22 @@ export default function SplitPaymentScreen() {
               </View>
             )}
 
-            {/* Total Transfer Amount */}
+            {/* Total Transfer Amount — auto-sums the amounts typed below */}
             <View style={[styles.section, { borderTopWidth: canSelectBeneficiary ? 1 : 0, borderColor, paddingTop: canSelectBeneficiary ? 24 : 0 }]}>
               <Text style={styles.sectionLabelCenter}>TOTAL BANK TRANSFER AMOUNT</Text>
+              <Text style={[styles.dateHint, { color: textSecondary, textAlign: 'center', marginBottom: 4 }]}>
+                Type amounts below — the total updates automatically.
+              </Text>
               <View style={styles.amountInputRow}>
                 <Text style={styles.currencySymbol}>₦</Text>
-                <TextInput
-                  style={[styles.hugeInput, { color: textPrimary }]}
-                  placeholder="0"
-                  placeholderTextColor={textSecondary}
-                  keyboardType="numeric"
-                  value={totalTransferStr}
-                  onChangeText={(val) => {
-                    const formatted = val.replace(/[^0-9]/g, '');
-                    setTotalTransferStr(formatted);
-                  }}
-                />
+                <Text style={[styles.hugeInput, { color: textPrimary }]}>
+                  {totalTransfer === 0 ? '0' : totalTransfer.toLocaleString()}
+                </Text>
               </View>
               {isBalanced ? (
                 <View style={styles.balancedBadge}>
                   <Ionicons name="checkmark-circle" size={16} color="#10B981" />
-                  <Text style={styles.balancedText}>Amount Validated</Text>
-                </View>
-              ) : isOverAllocated ? (
-                <View style={[styles.balancedBadge, { backgroundColor: '#FEE2E2' }]}>
-                  <Ionicons name="alert-circle" size={16} color="#EF4444" />
-                  <Text style={[styles.balancedText, { color: '#EF4444' }]}>
-                    ₦{Math.abs(remaining).toLocaleString()} Over-allocated
-                  </Text>
+                  <Text style={styles.balancedText}>₦{totalTransfer.toLocaleString()} entered</Text>
                 </View>
               ) : (
                 <View style={styles.amountDivider} />
@@ -517,9 +498,9 @@ export default function SplitPaymentScreen() {
             {/* Allocation Progress */}
             <View style={[styles.progressSection, { borderTopWidth: 1, borderColor, backgroundColor: isDark ? '#1E293B' : '#F8FAFC' }]}>
               <View style={styles.progressHeader}>
-                <Text style={[styles.progressTitle, { color: textPrimary }]}>Allocation Progress</Text>
+                <Text style={[styles.progressTitle, { color: textPrimary }]}>Total entered</Text>
                 <Text style={[styles.progressAmounts, { color: textSecondary }]}>
-                  <Text style={{ fontWeight: 'bold', color: textPrimary }}>₦{totalAllocated.toLocaleString()}</Text> of ₦{totalTransfer.toLocaleString()}
+                  <Text style={{ fontWeight: 'bold', color: textPrimary }}>₦{totalAllocated.toLocaleString()}</Text>
                 </Text>
               </View>
               <View style={styles.progressBarBg}>
@@ -528,14 +509,11 @@ export default function SplitPaymentScreen() {
                     styles.progressBarFill,
                     {
                       width: `${allocationPercent}%`,
-                      backgroundColor: isBalanced ? '#10B981' : isOverAllocated ? '#EF4444' : primary,
+                      backgroundColor: '#10B981',
                     },
                   ]}
                 />
               </View>
-              {totalTransfer > 0 && !isBalanced && !isOverAllocated && (
-                <Text style={styles.remainingText}>₦{remaining.toLocaleString()} Remaining</Text>
-              )}
             </View>
 
             {/* Account Allocations List */}
@@ -558,14 +536,17 @@ export default function SplitPaymentScreen() {
                           </Text>
                         </View>
 
-                        {remaining > 0 && (
-                          <TouchableOpacity
-                            style={[styles.autoFillButton, { borderColor: primary }]}
-                            onPress={() => autoFillAccount(account.id, getOwedCap(account))}
-                          >
-                            <Text style={[styles.autoFillText, { color: primary }]}>+ Auto-fill</Text>
-                          </TouchableOpacity>
-                        )}
+                        {(() => {
+                          const owedCap = getOwedCap(account);
+                          return owedCap !== undefined && owedCap > 0 ? (
+                            <TouchableOpacity
+                              style={[styles.autoFillButton, { borderColor: primary }]}
+                              onPress={() => autoFillAccount(account.id, owedCap)}
+                            >
+                              <Text style={[styles.autoFillText, { color: primary }]}>+ Fill owed</Text>
+                            </TouchableOpacity>
+                          ) : null;
+                        })()}
                       </View>
 
                       <View style={[styles.inputContainer, { borderColor, backgroundColor: cardBg }]}>
@@ -650,7 +631,7 @@ export default function SplitPaymentScreen() {
               </TouchableOpacity>
             </View>
             <Text style={[styles.modalHint, { color: textSecondary }]}>
-              Review the details below before submitting.
+              Check that the total below matches what you transferred before submitting.
             </Text>
             <View style={[styles.confirmRow, { borderBottomColor: borderColor }]}>
               <Text style={[styles.confirmLabel, { color: textSecondary }]}>Total transfer</Text>

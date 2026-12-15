@@ -12,13 +12,15 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useAppPalette } from '@/hooks/use-app-palette';
-import { getCurrentUserRoles, PRIVILEGED_MEMBER_ROLES } from '@/services/authService';
+import { RoleService, getIsStaff } from '@/services/role-service';
 
 const ACTIONS: {
   title: string;
   subtitle: string;
   icon: keyof typeof Ionicons.glyphMap;
   route: string;
+  /** Shown only when the user holds any of these (omitted = all hub staff). */
+  permissions?: string[];
 }[] = [
     {
       title: 'Members',
@@ -74,6 +76,13 @@ const ACTIONS: {
       icon: 'headset-outline',
       route: '/support-tickets',
     },
+    {
+      title: 'Roles',
+      subtitle: 'Create roles, attach permissions, assign members',
+      icon: 'key-outline',
+      route: '/roles',
+      permissions: ['role.assign', 'role.manage'],
+    },
   ];
 
 export default function ManageScreen() {
@@ -87,11 +96,20 @@ export default function ManageScreen() {
   const cardBg = colors.card;
   const inputBorder = colors.border;
 
+  const [permissions, setPermissions] = useState<string[]>([]);
+
   useEffect(() => {
-    void getCurrentUserRoles()
-      .then((roles) => setAuthorized(roles.some((role) => PRIVILEGED_MEMBER_ROLES.includes(role))))
+    void getIsStaff()
+      .then(setAuthorized)
       .catch(() => setAuthorized(false));
+    void RoleService.getMyPermissions()
+      .then(setPermissions)
+      .catch(() => setPermissions([]));
   }, []);
+
+  const visibleActions = ACTIONS.filter(
+    (item) => !item.permissions || item.permissions.some((p) => permissions.includes(p)),
+  );
 
   if (authorized === null) {
     return (
@@ -136,7 +154,7 @@ export default function ManageScreen() {
       </View>
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
         <View style={{ gap: 12, marginTop: 16 }}>
-          {ACTIONS.map((item) => (
+          {visibleActions.map((item) => (
             <TouchableOpacity
               key={item.title}
               style={[styles.row, { backgroundColor: cardBg, borderColor: inputBorder }]}
