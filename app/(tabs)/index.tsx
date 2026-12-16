@@ -1,6 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import * as SecureStore from 'expo-secure-store';
 import { jwtDecode } from 'jwt-decode';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
@@ -16,7 +15,14 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useAppTheme } from '@/context/ThemeContext';
-import { AccountService, type ActivityDto } from '@/services/accountService';
+import { AccountService, type AccountDto, type AccountSummaryDto, type ActivityDto } from '@/services/accountService';
+import {
+  getCurrentUserId,
+  getStoredTokens,
+  getValidAccessToken,
+} from '@/services/authService';
+import { RoleService, getIsStaff } from '@/services/role-service';
+import { registerDeviceTokenWithBackend } from '@/services/expo-notification';
 
 const { width } = Dimensions.get('window');
 
@@ -27,6 +33,7 @@ interface Account {
   icon: string;
   color: string;
   badgeText: string;
+  badgeTone: 'warning' | 'neutral';
 }
 
 const DashboardScreen = () => {
@@ -40,6 +47,7 @@ const DashboardScreen = () => {
   const [isLoadingActivities, setIsLoadingActivities] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [accountsError, setAccountsError] = useState<string | null>(null);
+  const [duesOutstanding, setDuesOutstanding] = useState(0);
 
   // Theming helpers
   const bg = isDark ? '#121212' : '#F8F9FB';
@@ -53,45 +61,133 @@ const DashboardScreen = () => {
   const quickActionLabelColor = isDark ? '#A0AEC0' : '#4A5568';
 
   useEffect(() => {
-    const fetchUser = async () => {
+    const verifyDashboardAccess = async () => {
       try {
-        const token = await SecureStore.getItemAsync('access_token');
+        const { refreshToken, accessToken } = await getStoredTokens();
+        if (!refreshToken && !accessToken) {
+          router.replace({
+            pathname: '/login',
+            params: { error: 'Please sign in to access your dashboard.' },
+          });
+          return;
+        }
+
+        const token = accessToken || await getValidAccessToken();
         if (token) {
           const decoded = jwtDecode<any>(token);
           const name = decoded.name || decoded.preferred_username || decoded.given_name || 'Member';
           setUserName(name);
+          void registerDeviceTokenWithBackend();
         }
       } catch (error) {
-        console.error('Error decoding token:', error);
+        console.error('Error verifying dashboard access:', error);
       }
     };
-    fetchUser();
-  }, []);
+
+    void verifyDashboardAccess();
+  }, [router]);
 
   const loadDashboardData = useCallback(async () => {
     setAccountsError(null);
     try {
-      const [accountData, activitiesData] = await Promise.all([
-        AccountService.getAccounts(),
-        AccountService.getDashboardActivities().catch(() => null),
+      const [dashboardStats, accountsList, paymentAccounts] = await Promise.all([
+        AccountService.getDashboardActivities(),
+        AccountService.getAccounts().catch(() => [] as AccountDto[]),
+        AccountService.getPaymentAccounts().catch(() => [] as AccountDto[]),
       ]);
+      // Engagement balances mean "owed": the banner totals them across dues accounts.
+      setDuesOutstanding(
+        paymentAccounts
+          .filter((a) => (a.accountType || '').toLowerCase() === 'engagement')
+          .reduce((sum, a) => sum + Math.max(0, a.balance ?? 0), 0),
+      );
 
-      const accountCards = await Promise.all(accountData.map(async (account, index) => {
-        const balance = await AccountService.getAccountBalance(account.id).catch(() => null);
-        return {
-          id: account.id,
-          label: account.accountName,
-          balance: new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 2 }).format(balance?.balance ?? account.balance ?? 0),
-          icon: account.accountType === 'Loans' ? 'cash-outline' : account.accountType === 'Savings' ? 'wallet-outline' : 'trending-up-outline',
-          color: ['#173581', '#2B6CB0', '#4299E1'][index % 3],
-          badgeText: account.isActive ? 'Active' : 'Inactive',
-        } as Account;
-      }));
+      const summaries = (dashboardStats?.accountSummaries || (dashboardStats as any)?.AccountSummaries || []) as AccountSummaryDto[];
+      const activitiesList = (dashboardStats?.activities || (dashboardStats as any)?.Activities || []) as ActivityDto[];
 
-      setAccounts(accountCards);
+      if (summaries.length > 0) {
+        const accountCards: Account[] = summaries.map((summary, index) => {
+          const name = summary.name ?? (summary as any).Name ?? '';
+          const balance = Number(summary.balance ?? (summary as any).Balance ?? 0);
+          const rawType = summary.accountType ?? (summary as any).AccountType ?? '';
 
-      if (activitiesData?.activities) {
-        setActivities(activitiesData.activities);
+          const matched = accountsList.find(
+            (acc) => acc.accountName?.trim().toLowerCase() === name.trim().toLowerCase()
+          );
+
+          const accType = (rawType || matched?.accountType || '').toLowerCase();
+          const icon = accType.includes('loan')
+            ? 'cash-outline'
+            : accType.includes('saving')
+              ? 'wallet-outline'
+              : accType.includes('engagement') || accType.includes('dues')
+                ? 'people-outline'
+                : 'trending-up-outline';
+
+          // Loan and engagement (dues) balances stay positive while owed
+          // (disbursement/levy credits, repayments debit), so a positive
+          // balance on either means Outstanding.
+          const isOutstanding = balance < 0 || ((accType.includes('loan') || accType.includes('engagement')) && balance > 0);
+          const badgeText = isOutstanding
+            ? 'Outstanding'
+            : matched?.isActive === false
+              ? 'Inactive'
+              : 'Active';
+
+          return {
+            id: matched?.id || `summary-${index}`,
+            label: name,
+            balance: new Intl.NumberFormat('en-NG', {
+              style: 'currency',
+              currency: 'NGN',
+              maximumFractionDigits: 2,
+            }).format(Math.abs(balance)),
+            icon,
+            color: ['#173581', '#2B6CB0', '#4299E1'][index % 3],
+            badgeText,
+            badgeTone: isOutstanding ? 'warning' : 'neutral',
+          };
+        });
+
+        setAccounts(accountCards);
+      } else if (accountsList.length > 0) {
+        // Fallback to accounts list if accountSummaries is empty
+        const accountCards: Account[] = accountsList.map((account, index) => {
+          const accType = (account.accountType || '').toLowerCase();
+          const icon = accType.includes('loan')
+            ? 'cash-outline'
+            : accType.includes('saving')
+              ? 'wallet-outline'
+              : accType.includes('engagement') || accType.includes('dues')
+                ? 'people-outline'
+                : 'trending-up-outline';
+
+          const fallbackBalance = account.balance ?? 0;
+          const fallbackOutstanding =
+            fallbackBalance < 0 || ((accType.includes('loan') || accType.includes('engagement')) && fallbackBalance > 0);
+
+          return {
+            id: account.id,
+            label: account.accountName,
+            balance: new Intl.NumberFormat('en-NG', {
+              style: 'currency',
+              currency: 'NGN',
+              maximumFractionDigits: 2,
+            }).format(Math.abs(fallbackBalance)),
+            icon,
+            color: ['#173581', '#2B6CB0', '#4299E1'][index % 3],
+            badgeText: fallbackOutstanding ? 'Outstanding' : account.isActive ? 'Active' : 'Inactive',
+            badgeTone: fallbackOutstanding ? 'warning' : 'neutral',
+          };
+        });
+
+        setAccounts(accountCards);
+      } else {
+        setAccounts([]);
+      }
+
+      if (activitiesList && activitiesList.length > 0) {
+        setActivities(activitiesList);
       }
     } catch {
       setAccounts([]);
@@ -114,6 +210,29 @@ const DashboardScreen = () => {
     void loadDashboardData();
   }, [loadDashboardData]);
 
+  const [isPrivilegedUser, setIsPrivilegedUser] = useState(false);
+
+  useEffect(() => {
+    void getIsStaff()
+      .then(setIsPrivilegedUser)
+      .catch(() => setIsPrivilegedUser(false));
+  }, []);
+
+  // Members card: a plain member goes straight to their own member details
+  // page; staff who can view members go to the organization members list first.
+  const handleMembersPress = useCallback(async () => {
+    try {
+      const [perms, userId] = await Promise.all([RoleService.getMyPermissions(), getCurrentUserId()]);
+      if (!perms.includes('member.view') && userId) {
+        router.push({ pathname: '/member-details', params: { id: userId } });
+        return;
+      }
+    } catch {
+      // Fall through to the members list on any permission lookup failure.
+    }
+    router.push('/members');
+  }, [router]);
+
   return (
     <SafeAreaView style={[styles.container, { backgroundColor: bg }]}>
       <ScrollView
@@ -123,6 +242,18 @@ const DashboardScreen = () => {
           <RefreshControl refreshing={isRefreshing} onRefresh={handleRefresh} tintColor="#173581" colors={['#173581']} />
         }
       >
+        {/* Brand Header */}
+        {/* <View style={styles.brandContainer}>
+          <View style={styles.brandInner}>
+            <Text style={[styles.brandTitle, { color: isDark ? '#90CDF4' : '#173581' }]}>
+              Pacesetter Cooperative
+            </Text>
+            <Text style={[styles.brandSubtitle, { color: isDark ? '#94A3B8' : '#64748B' }]}>
+              powered by Coop Orbit
+            </Text>
+          </View>
+        </View> */}
+
         {/* Header */}
         <View style={styles.header}>
           <View>
@@ -130,6 +261,27 @@ const DashboardScreen = () => {
             <Text style={[styles.subHeaderText, { color: textSecondary }]}>Here&apos;s what&apos;s happening with your accounts today.</Text>
           </View>
         </View>
+
+        {/* Outstanding dues banner: lands straight on the pay screen. */}
+        {!isLoadingAccounts && duesOutstanding > 0 && (
+          <TouchableOpacity
+            onPress={() => router.push('/make-payment')}
+            accessibilityRole="button"
+            accessibilityLabel="You owe dues. Tap to clear it with a payment request."
+            style={[styles.duesBanner, { backgroundColor: isDark ? '#78350F' : '#FEF3C7', borderColor: isDark ? '#92400E' : '#FDE68A' }]}
+          >
+            <Ionicons name="alert-circle-outline" size={22} color={isDark ? '#FDE68A' : '#92400E'} />
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.duesBannerTitle, { color: isDark ? '#FDE68A' : '#92400E' }]}>
+                You owe {new Intl.NumberFormat('en-NG', { style: 'currency', currency: 'NGN', maximumFractionDigits: 2 }).format(duesOutstanding)} in dues
+              </Text>
+              <Text style={[styles.duesBannerSub, { color: isDark ? '#FDE68A' : '#92400E' }]}>
+                Tap to clear it with a payment request
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={isDark ? '#FDE68A' : '#92400E'} />
+          </TouchableOpacity>
+        )}
 
         {/* Account Cards */}
         <ScrollView
@@ -151,8 +303,33 @@ const DashboardScreen = () => {
                   <Ionicons name={account.icon as any} size={24} color="#fff" />
                 </View>
                 {account.badgeText && (
-                  <View style={styles.statusBadge}>
-                    <Text style={styles.statusText}>{account.badgeText}</Text>
+                  <View
+                    style={[
+                      styles.statusBadge,
+                      account.badgeTone === 'warning' && {
+                        backgroundColor: isDark ? '#78350F' : '#FEF3C7',
+                      },
+                    ]}
+                  >
+                    {account.badgeTone === 'warning' ? (
+                      <View style={styles.warningBadgeContent}>
+                        <Ionicons
+                          name="warning"
+                          size={11}
+                          color={isDark ? '#FDE68A' : '#92400E'}
+                        />
+                        <Text
+                          style={[
+                            styles.statusText,
+                            { color: isDark ? '#FDE68A' : '#92400E', fontWeight: '700' },
+                          ]}
+                        >
+                          {account.badgeText}
+                        </Text>
+                      </View>
+                    ) : (
+                      <Text style={styles.statusText}>{account.badgeText}</Text>
+                    )}
                   </View>
                 )}
               </View>
@@ -160,7 +337,13 @@ const DashboardScreen = () => {
               <Text style={styles.accountBalance}>{account.balance}</Text>
               <TouchableOpacity
                 style={styles.viewDetailsButton}
-                onPress={() => router.push({ pathname: '/(tabs)/history', params: { accountId: account.id, accountName: account.label } })}>
+                onPress={() => {
+                  const params: { accountName: string; accountId?: string } = { accountName: account.label };
+                  if (account.id && !account.id.startsWith('summary-')) {
+                    params.accountId = account.id;
+                  }
+                  router.push({ pathname: '/(tabs)/history', params });
+                }}>
                 <Text style={styles.viewDetailsText}>View Details →</Text>
               </TouchableOpacity>
             </View>
@@ -171,18 +354,21 @@ const DashboardScreen = () => {
         <Text style={[styles.sectionTitle, { color: sectionTitleColor }]}>Quick Actions</Text>
         <View style={styles.quickActionsGrid}>
           {[
-            { name: 'Request Loan', icon: 'document-text-outline', lightBg: iconBgLight, route: '/request-loan' },
-            { name: 'Make Payment', icon: 'card-outline', lightBg: iconBgMid, route: '/make-payment' },
-            { name: 'Payment Requests', icon: 'receipt-outline', lightBg: iconBgLight, route: '/payment-requests' },
-            { name: 'My Loans', icon: 'list-outline', lightBg: iconBgMid, route: '/loans' },
+            { name: 'My Loans', icon: 'list-outline', lightBg: iconBgLight, route: '/loans' },
+            { name: 'Payment Requests', icon: 'receipt-outline', lightBg: iconBgMid, route: '/payment-requests' },
+            { name: isPrivilegedUser ? 'Members' : 'Profile', icon: isPrivilegedUser ? 'id-card-outline' : 'person-circle-outline', lightBg: iconBgLight, route: null as string | null },
             { name: 'Guarantor Requests', icon: 'people-outline', lightBg: iconBgMid, route: '/guarantor-requests' },
-            { name: 'Support', icon: 'headset-outline', lightBg: iconBgLight },
+            { name: 'Reports', icon: 'bar-chart-outline', lightBg: iconBgLight, route: '/(tabs)/reports' },
+            { name: 'Help & Support', icon: 'headset-outline', lightBg: iconBgLight, route: '/support-tickets' },
+            ...(isPrivilegedUser ? [{ name: 'Manage', icon: 'settings-outline', lightBg: iconBgMid, route: '/manage' as string | null }] : []),
           ].map((action, index) => (
             <TouchableOpacity
               key={index}
               style={[styles.quickActionItem, { backgroundColor: cardBg }]}
               onPress={() => {
-                if (action.route) {
+                if (action.route === null) {
+                  void handleMembersPress();
+                } else {
                   router.push(action.route as any);
                 }
               }}
@@ -198,7 +384,7 @@ const DashboardScreen = () => {
         {/* Recent Activity */}
         <View style={styles.recentActivityHeader}>
           <Text style={[styles.sectionTitle, { color: sectionTitleColor }]}>Recent Activity</Text>
-          <TouchableOpacity onPress={() => router.push('/(tabs)/history')}>
+          <TouchableOpacity onPress={() => router.push('/activity-log')}>
             <Text style={styles.viewAllText}>View All</Text>
           </TouchableOpacity>
         </View>
@@ -274,6 +460,24 @@ const styles = StyleSheet.create({
   scrollContent: {
     padding: 20,
   },
+  brandContainer: {
+    marginBottom: 16,
+    alignItems: 'flex-start',
+  },
+  brandInner: {
+    alignItems: 'flex-end',
+  },
+  brandTitle: {
+    fontSize: 22,
+    fontWeight: 'bold',
+    letterSpacing: 0.3,
+  },
+  brandSubtitle: {
+    fontSize: 10,
+    fontWeight: '500',
+    marginTop: 2,
+    textAlign: 'right',
+  },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -293,6 +497,23 @@ const styles = StyleSheet.create({
   cardsScroll: {
     marginHorizontal: -20,
     marginBottom: 30,
+  },
+  duesBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    borderWidth: 1,
+    borderRadius: 16,
+    padding: 16,
+    marginBottom: 24,
+  },
+  duesBannerTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  duesBannerSub: {
+    fontSize: 12,
+    marginTop: 2,
   },
   cardsContainer: {
     paddingHorizontal: 20,
@@ -366,6 +587,11 @@ const styles = StyleSheet.create({
   statusText: {
     color: '#fff',
     fontSize: 10,
+  },
+  warningBadgeContent: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
   },
   sectionTitle: {
     fontSize: 18,

@@ -2,6 +2,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { useRouter } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
+import * as WebBrowser from 'expo-web-browser';
 import React, { useEffect, useState } from 'react';
 import {
     Alert,
@@ -15,11 +16,14 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useAppTheme } from '@/context/ThemeContext';
+import { useToast } from '@/context/ToastContext';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { logout } from '@/services/authService';
+import { getCurrentUserRoles, logout, PRIVILEGED_MEMBER_ROLES } from '@/services/authService';
+import { getDeviceNotificationStatus, setDeviceNotificationsEnabled } from '@/services/expo-notification';
 
 export default function SettingsScreen() {
     const router = useRouter();
+    const { showToast } = useToast();
     const colorScheme = useColorScheme();
     const isDark = colorScheme === 'dark';
     const { themeMode, setThemeMode } = useAppTheme();
@@ -27,10 +31,25 @@ export default function SettingsScreen() {
     const [isBiometricSupported, setIsBiometricSupported] = useState(false);
     const [isBiometricEnabled, setIsBiometricEnabled] = useState(false);
     const [isTwoFactorEnabled, setIsTwoFactorEnabled] = useState(false);
+    const [isNotificationsEnabled, setIsNotificationsEnabled] = useState(false);
+    const [isNotificationsLoading, setIsNotificationsLoading] = useState(true);
+    const [isSupportAdmin, setIsSupportAdmin] = useState(false);
+    const [canConfigureAccounts, setCanConfigureAccounts] = useState(false);
 
     useEffect(() => {
         checkBiometricSupport();
         loadSettings();
+        void loadNotificationStatus();
+        void getCurrentUserRoles()
+            .then((roles) => {
+                const privileged = roles.some((role) => PRIVILEGED_MEMBER_ROLES.includes(role));
+                setIsSupportAdmin(privileged);
+                setCanConfigureAccounts(privileged);
+            })
+            .catch(() => {
+                setIsSupportAdmin(false);
+                setCanConfigureAccounts(false);
+            });
     }, []);
 
     const checkBiometricSupport = async () => {
@@ -64,13 +83,13 @@ export default function SettingsScreen() {
                 if (result.success) {
                     setIsBiometricEnabled(true);
                     await SecureStore.setItemAsync('biometrics_enabled', 'true');
-                    Alert.alert('Success', 'Biometric login has been enabled.');
+                    showToast('Biometric login has been enabled.', 'success');
                 } else {
                     setIsBiometricEnabled(false);
                 }
             } catch (error) {
                 console.error(error);
-                Alert.alert('Error', 'Failed to enable biometrics.');
+                showToast('Failed to enable biometrics.', 'error');
                 setIsBiometricEnabled(false);
             }
         } else {
@@ -80,22 +99,53 @@ export default function SettingsScreen() {
         }
     };
 
+    const loadNotificationStatus = async () => {
+        setIsNotificationsLoading(true);
+        try {
+            const status = await getDeviceNotificationStatus();
+            if (status) {
+                setIsNotificationsEnabled(status.isEnabled);
+            }
+        } finally {
+            setIsNotificationsLoading(false);
+        }
+    };
+
+    const toggleNotifications = async (value: boolean) => {
+        const previous = isNotificationsEnabled;
+        setIsNotificationsEnabled(value);
+        const ok = await setDeviceNotificationsEnabled(value);
+        if (!ok) {
+            setIsNotificationsEnabled(previous);
+            showToast(
+                value
+                    ? 'Could not turn on notifications. Check permission and connection, then try again.'
+                    : 'Could not turn off notifications. Check your connection and try again.',
+                'error'
+            );
+        } else {
+            showToast(
+                value ? 'Push notifications turned on.' : 'Push notifications turned off.',
+                'success'
+            );
+        }
+    };
+
     const toggleTwoFactor = async (value: boolean) => {
         // In a real app, this would trigger a flow to set up TOTP or SMS 2FA with the backend
         if (value) {
             setIsTwoFactorEnabled(true);
             await SecureStore.setItemAsync('two_factor_enabled', 'true');
-            Alert.alert('Two-Factor Authentication', '2FA has been mocked as enabled. In a production app, this would initiate a setup flow.');
+            showToast('2FA has been mocked as enabled. In a production app, this would initiate a setup flow.', 'info');
         } else {
             setIsTwoFactorEnabled(false);
             await SecureStore.setItemAsync('two_factor_enabled', 'false');
-            Alert.alert('Two-Factor Authentication', '2FA has been mocked as disabled.');
+            showToast('2FA has been mocked as disabled.', 'info');
         }
     };
 
     const onChangePassword = () => {
-        // Navigate to a change password screen or show a modal
-        Alert.alert('Change Password', 'This would open the change password flow.');
+        router.push('/change-password');
     };
 
     const onLogout = () => {
@@ -243,16 +293,163 @@ export default function SettingsScreen() {
                 {/* Other Settings (Placeholder for future) */}
                 <Text style={[styles.sectionTitle, { color: getSubTextColor(), marginTop: 24 }]}>Preferences</Text>
                 <View style={[styles.card, { backgroundColor: getCardColor() }]}>
-                    <TouchableOpacity style={styles.settingRow}>
+                    <View style={styles.settingRow}>
                         <View style={styles.settingInfo}>
                             <View style={[styles.iconContainer, { backgroundColor: isDark ? '#2D3748' : '#EBF8FF' }]}>
                                 <Ionicons name="notifications-outline" size={22} color={isDark ? '#90CDF4' : '#173581'} />
                             </View>
                             <View style={styles.textContainer}>
                                 <Text style={[styles.settingTitle, { color: getTextColor() }]}>Notifications</Text>
+                                <Text style={[styles.settingDescription, { color: getSubTextColor() }]}>
+                                    {isNotificationsLoading
+                                        ? 'Checking status...'
+                                        : isNotificationsEnabled
+                                            ? 'Push alerts are on for this device'
+                                            : 'Push alerts are off for this device'}
+                                </Text>
+                            </View>
+                        </View>
+                        <Switch
+                            trackColor={{ false: '#CBD5E0', true: '#90CDF4' }}
+                            thumbColor={isNotificationsEnabled ? '#173581' : '#F7FAFC'}
+                            ios_backgroundColor="#CBD5E0"
+                            onValueChange={(value) => void toggleNotifications(value)}
+                            value={isNotificationsEnabled}
+                            disabled={isNotificationsLoading}
+                        />
+                    </View>
+                </View>
+
+                {/* Administration Section (privileged roles only) */}
+                {canConfigureAccounts ? (
+                    <>
+                        <Text style={[styles.sectionTitle, { color: getSubTextColor(), marginTop: 24 }]}>Administration</Text>
+                        <View style={[styles.card, { backgroundColor: getCardColor() }]}>
+                            <TouchableOpacity
+                                style={[styles.settingRow, { borderBottomColor: getBorderColor(), borderBottomWidth: 1 }]}
+                                onPress={() => router.push('/manage-accounts')}
+                            >
+                                <View style={styles.settingInfo}>
+                                    <View style={[styles.iconContainer, { backgroundColor: isDark ? '#2D3748' : '#EBF8FF' }]}>
+                                        <Ionicons name="wallet-outline" size={22} color={isDark ? '#90CDF4' : '#173581'} />
+                                    </View>
+                                    <View style={styles.textContainer}>
+                                        <Text style={[styles.settingTitle, { color: getTextColor() }]}>Manage Accounts</Text>
+                                        <Text style={[styles.settingDescription, { color: getSubTextColor() }]}>
+                                            View, edit, activate, or delete accounts
+                                        </Text>
+                                    </View>
+                                </View>
+                                <Ionicons name="chevron-forward" size={20} color={getSubTextColor()} />
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={[styles.settingRow, { borderBottomColor: getBorderColor(), borderBottomWidth: 1 }]}
+                                onPress={() => router.push('/bank-accounts')}
+                            >
+                                <View style={styles.settingInfo}>
+                                    <View style={[styles.iconContainer, { backgroundColor: isDark ? '#2D3748' : '#EBF8FF' }]}>
+                                        <Ionicons name="business-outline" size={22} color={isDark ? '#90CDF4' : '#173581'} />
+                                    </View>
+                                    <View style={styles.textContainer}>
+                                        <Text style={[styles.settingTitle, { color: getTextColor() }]}>Bank Accounts</Text>
+                                        <Text style={[styles.settingDescription, { color: getSubTextColor() }]}>
+                                            Accounts members pay into, shown on the payment screen
+                                        </Text>
+                                    </View>
+                                </View>
+                                <Ionicons name="chevron-forward" size={20} color={getSubTextColor()} />
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                                style={styles.settingRow}
+                                onPress={() => router.push('/configure-accounts')}
+                            >
+                                <View style={styles.settingInfo}>
+                                    <View style={[styles.iconContainer, { backgroundColor: isDark ? '#2D3748' : '#EBF8FF' }]}>
+                                        <Ionicons name="business-outline" size={22} color={isDark ? '#90CDF4' : '#173581'} />
+                                    </View>
+                                    <View style={styles.textContainer}>
+                                        <Text style={[styles.settingTitle, { color: getTextColor() }]}>Configure Accounts</Text>
+                                        <Text style={[styles.settingDescription, { color: getSubTextColor() }]}>
+                                            Loan, savings, and engagement products with eligibility and guarantor rules
+                                        </Text>
+                                    </View>
+                                </View>
+                                <Ionicons name="chevron-forward" size={20} color={getSubTextColor()} />
+                            </TouchableOpacity>
+                        </View>
+                    </>
+                ) : null}
+
+                {/* Support Section */}
+                <Text style={[styles.sectionTitle, { color: getSubTextColor(), marginTop: 24 }]}>Support</Text>
+                <View style={[styles.card, { backgroundColor: getCardColor() }]}>
+                    <TouchableOpacity
+                        style={styles.settingRow}
+                        onPress={() => router.push('/support-tickets')}
+                    >
+                        <View style={styles.settingInfo}>
+                            <View style={[styles.iconContainer, { backgroundColor: isDark ? '#2D3748' : '#EBF8FF' }]}>
+                                <Ionicons name="headset-outline" size={22} color={isDark ? '#90CDF4' : '#173581'} />
+                            </View>
+                            <View style={styles.textContainer}>
+                                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                                    <Text style={[styles.settingTitle, { color: getTextColor() }]}>
+                                        {isSupportAdmin ? 'Member Support' : 'Help & Support'}
+                                    </Text>
+                                    {isSupportAdmin && (
+                                        <View style={[styles.adminBadge, { backgroundColor: isDark ? '#1E3A8A' : '#DBEAFE' }]}>
+                                            <Text style={[styles.adminBadgeText, { color: isDark ? '#BFDBFE' : '#173581' }]}>ADMIN</Text>
+                                        </View>
+                                    )}
+                                </View>
+                                <Text style={[styles.settingDescription, { color: getSubTextColor() }]}>
+                                    {isSupportAdmin
+                                        ? 'Respond to member support tickets'
+                                        : 'Get help with loans, savings and your account'}
+                                </Text>
                             </View>
                         </View>
                         <Ionicons name="chevron-forward" size={20} color={getSubTextColor()} />
+                    </TouchableOpacity>
+                </View>
+
+                {/* Legal & About Section */}
+                <Text style={[styles.sectionTitle, { color: getSubTextColor(), marginTop: 24 }]}>Legal & About</Text>
+                <View style={[styles.card, { backgroundColor: getCardColor() }]}>
+                    <TouchableOpacity
+                        style={[styles.settingRow, { borderBottomColor: getBorderColor(), borderBottomWidth: 1 }]}
+                        onPress={() => WebBrowser.openBrowserAsync('https://cooporbit.com/privacy')}
+                    >
+                        <View style={styles.settingInfo}>
+                            <View style={[styles.iconContainer, { backgroundColor: isDark ? '#2D3748' : '#EBF8FF' }]}>
+                                <Ionicons name="shield-checkmark-outline" size={22} color={isDark ? '#90CDF4' : '#173581'} />
+                            </View>
+                            <View style={styles.textContainer}>
+                                <Text style={[styles.settingTitle, { color: getTextColor() }]}>Privacy Policy</Text>
+                                <Text style={[styles.settingDescription, { color: getSubTextColor() }]}>
+                                    Read how Coop Orbit protects your data
+                                </Text>
+                            </View>
+                        </View>
+                        <Ionicons name="open-outline" size={20} color={getSubTextColor()} />
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                        style={styles.settingRow}
+                        onPress={() => WebBrowser.openBrowserAsync('https://cooporbit.com/terms')}
+                    >
+                        <View style={styles.settingInfo}>
+                            <View style={[styles.iconContainer, { backgroundColor: isDark ? '#2D3748' : '#EBF8FF' }]}>
+                                <Ionicons name="document-text-outline" size={22} color={isDark ? '#90CDF4' : '#173581'} />
+                            </View>
+                            <View style={styles.textContainer}>
+                                <Text style={[styles.settingTitle, { color: getTextColor() }]}>Terms of Service</Text>
+                                <Text style={[styles.settingDescription, { color: getSubTextColor() }]}>
+                                    Review platform terms and user guidelines
+                                </Text>
+                            </View>
+                        </View>
+                        <Ionicons name="open-outline" size={20} color={getSubTextColor()} />
                     </TouchableOpacity>
                 </View>
 
@@ -349,6 +546,15 @@ const styles = StyleSheet.create({
     },
     settingDescription: {
         fontSize: 13,
+    },
+    adminBadge: {
+        paddingHorizontal: 8,
+        paddingVertical: 2,
+        borderRadius: 8,
+    },
+    adminBadgeText: {
+        fontSize: 10,
+        fontWeight: '800',
     },
     themeSelectorContainer: {
         flexDirection: 'row',

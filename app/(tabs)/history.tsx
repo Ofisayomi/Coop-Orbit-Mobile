@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Stack, useLocalSearchParams } from 'expo-router';
+import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
@@ -14,33 +14,32 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { apiClient } from '@/services/httpClient';
-import { getValidAccessToken } from '@/services/authService';
+import {
+  memberDisplayName,
+  TransactionService,
+  type MemberSearchResult,
+} from '@/services/transaction-service';
+import { AuthError, getValidAccessToken, logout } from '@/services/authService';
 import { jwtDecode } from 'jwt-decode';
+import { Toast } from '@/components/ui/Toast';
+import { ToastProvider, useToast } from '@/context/ToastContext';
 
 interface Transaction {
   id: string;
   transactionId: string;
   date: string;
+  time: string;
   memberName: string;
   type: string;
+  accountName: string;
   amount: number;
+  isDebit: boolean;
   status: string;
 }
 
-interface TransactionResponse {
+interface SelectedMember {
   id: string;
-  referenceNo: string;
-  transactionType: string;
-  status: string;
-  amount: number;
-  transactionDate: string;
-  beneficiaryName?: string | null;
-}
-
-interface PaginatedTransactionResponse {
-  items: TransactionResponse[];
-  nextCursor?: string | null;
+  label: string;
 }
 
 interface AccessTokenClaims {
@@ -49,6 +48,7 @@ interface AccessTokenClaims {
 }
 
 const TransactionHistoryScreen = () => {
+  const router = useRouter();
   const { accountId, accountName } = useLocalSearchParams<{ accountId?: string; accountName?: string }>();
   const colorScheme = useColorScheme();
   const isDark = colorScheme === 'dark';
@@ -59,29 +59,37 @@ const TransactionHistoryScreen = () => {
   const [isLoading, setIsLoading] = useState(false);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [canViewOrganizationTransactions, setCanViewOrganizationTransactions] = useState(false);
+  // Only Admin/Accountant may search for a particular member's transactions (enforced by the API too).
+  const [canSearchMemberTransactions, setCanSearchMemberTransactions] = useState(false);
+  const [memberQuery, setMemberQuery] = useState('');
+  const [memberResults, setMemberResults] = useState<MemberSearchResult[]>([]);
+  const [selectedMember, setSelectedMember] = useState<SelectedMember | null>(null);
+  const [isSearchingMembers, setIsSearchingMembers] = useState(false);
+  const [memberSearchError, setMemberSearchError] = useState<string | null>(null);
   const [showOrganizationTransactions, setShowOrganizationTransactions] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const toast = useToast();
 
   const loadTransactions = useCallback(async (lastId: string | null = null) => {
     setIsLoading(true);
     setError(null);
     try {
-      const params = new URLSearchParams({ pageSize: '100' });
-      if (lastId) params.set('lastId', lastId);
-      if (accountId) params.set('accountId', accountId);
-      if (showOrganizationTransactions) params.set('includeOrganizationTransactions', 'true');
-
-      const response = await apiClient.get(`/transactions?${params.toString()}`);
-      if (!response.ok) throw new Error('Unable to load transactions');
-
-      const data = await response.json() as PaginatedTransactionResponse;
-      setTransactions(data.items.map((transaction) => ({
+      const data = await TransactionService.getTransactions({
+        lastId,
+        accountId,
+        includeOrganizationTransactions: showOrganizationTransactions,
+        memberId: selectedMember?.id ?? null,
+      });
+      setTransactions((data?.items || []).map((transaction) => ({
         id: transaction.id,
         transactionId: transaction.referenceNo || transaction.id,
         date: new Date(transaction.transactionDate).toLocaleDateString('en-NG'),
+        time: new Date(transaction.transactionDate).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }),
         memberName: transaction.beneficiaryName || '—',
         type: transaction.transactionType,
+        accountName: transaction.accountName || '—',
         amount: transaction.amount,
+        isDebit: transaction.isDebit,
         status: transaction.status,
       })));
       setNextCursor(data.nextCursor ?? null);
@@ -92,20 +100,64 @@ const TransactionHistoryScreen = () => {
     } finally {
       setIsLoading(false);
     }
-  }, [accountId, showOrganizationTransactions]);
+  }, [accountId, showOrganizationTransactions, selectedMember]);
+
+  // Debounced member lookup for the Admin/Accountant member picker.
+  useEffect(() => {
+    if (!canSearchMemberTransactions || selectedMember) return;
+    const query = memberQuery.trim();
+    if (query.length < 2) {
+      setMemberResults([]);
+      setMemberSearchError(null);
+      return;
+    }
+    let cancelled = false;
+    setIsSearchingMembers(true);
+    const timer = setTimeout(() => {
+      void TransactionService.searchMembers(query)
+        .then((members) => {
+          if (!cancelled) {
+            setMemberResults(members);
+            setMemberSearchError(null);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setMemberResults([]);
+            setMemberSearchError('Unable to search members. Please try again.');
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setIsSearchingMembers(false);
+        });
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [canSearchMemberTransactions, memberQuery, selectedMember]);
 
   useEffect(() => {
     const checkPermissions = async () => {
       try {
         const token = await getValidAccessToken();
+
         const claims = jwtDecode<AccessTokenClaims>(token);
         const roles = [
           ...(claims.realm_access?.roles ?? []),
           ...Object.values(claims.resource_access ?? {}).flatMap((client) => client.roles ?? []),
         ];
         setCanViewOrganizationTransactions(roles.some((role) => ['Admin', 'Accountant', 'Secretary'].includes(role)));
-      } catch {
+        setCanSearchMemberTransactions(roles.some((role) => ['Admin', 'Accountant'].includes(role)));
+      } catch (error) {
+        if (error instanceof AuthError && error.kind === 'network') {
+          toast.showToast(error.message, 'warning');
+        } else {
+          toast.showToast('Login session failed. Please sign in again.', 'error');
+          void logout();
+        }
         setCanViewOrganizationTransactions(false);
+        setCanSearchMemberTransactions(false);
       }
     };
 
@@ -210,7 +262,8 @@ const TransactionHistoryScreen = () => {
   const filteredTransactions = transactions.filter((tx) => {
     const matchesSearch =
       tx.transactionId.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      tx.memberName.toLowerCase().includes(searchQuery.toLowerCase());
+      tx.memberName.toLowerCase().includes(searchQuery.toLowerCase()) ||
+      tx.accountName.toLowerCase().includes(searchQuery.toLowerCase());
 
     const matchesType = !selectedType || tx.type === selectedType;
 
@@ -219,11 +272,11 @@ const TransactionHistoryScreen = () => {
 
   // Calculate totals
   const totalInflow = transactions
-    .filter((tx) => tx.type !== 'Withdrawal')
+    .filter((tx) => !tx.isDebit)
     .reduce((sum, tx) => sum + tx.amount, 0);
 
   const totalOutflow = transactions
-    .filter((tx) => tx.type === 'Withdrawal')
+    .filter((tx) => tx.isDebit)
     .reduce((sum, tx) => sum + tx.amount, 0);
 
   const netMovement = totalInflow - totalOutflow;
@@ -254,6 +307,9 @@ const TransactionHistoryScreen = () => {
         <View style={styles.colDateRef}>
           <Text style={[styles.dateText, { color: textPrimary }]}>{transaction.date}</Text>
           <Text style={[styles.refText, { color: textSecondary }]} numberOfLines={1}>
+            {transaction.time}
+          </Text>
+          <Text style={[styles.refText, { color: textSecondary }]} numberOfLines={1}>
             #{transaction.transactionId}
           </Text>
         </View>
@@ -272,6 +328,9 @@ const TransactionHistoryScreen = () => {
               {transaction.type}
             </Text>
           </View>
+          <Text style={[styles.typeText, { color: textSecondary }]} numberOfLines={1}>
+            {transaction.accountName}
+          </Text>
         </View>
 
         <View style={styles.colAmountStatus}>
@@ -308,9 +367,11 @@ const TransactionHistoryScreen = () => {
       <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.scrollContent}>
         {/* Topmost description - Replicating Make Payment design */}
         <Text style={[styles.subtitle, { color: textSecondary, marginBottom: 20 }]}>
-          {accountName
-            ? `Viewing transactions for ${accountName}.`
-            : showOrganizationTransactions ? 'Viewing organization transactions.' : 'Viewing your transactions.'}
+          {selectedMember
+            ? `Viewing transactions for ${selectedMember.label}.`
+            : accountName
+              ? `Viewing transactions for ${accountName}.`
+              : showOrganizationTransactions ? 'Viewing organization transactions.' : 'Viewing your transactions.'}
         </Text>
 
         {canViewOrganizationTransactions && (
@@ -325,6 +386,80 @@ const TransactionHistoryScreen = () => {
             </View>
             <Ionicons name={showOrganizationTransactions ? 'toggle' : 'toggle-outline'} size={32} color={showOrganizationTransactions ? '#10B981' : textSecondary} />
           </TouchableOpacity>
+        )}
+
+        {canSearchMemberTransactions && (
+          <View style={[styles.memberSearchCard, { backgroundColor: cardBg, borderColor: inputBorder }]}>
+            <Text style={[styles.organizationToggleTitle, { color: textPrimary }]}>Search a member's transactions</Text>
+            <Text style={[styles.organizationToggleDescription, { color: textSecondary }]}>
+              Available to Admin and Accountant roles. Pick a member to view only their transactions.
+            </Text>
+            {selectedMember ? (
+              <View style={styles.selectedMemberRow}>
+                <Text style={[styles.selectedMemberLabel, { color: textSecondary }]}>Viewing</Text>
+                <View style={styles.selectedMemberChip}>
+                  <Text style={styles.selectedMemberChipText}>{selectedMember.label}</Text>
+                  <TouchableOpacity
+                    accessibilityLabel="Clear selected member"
+                    onPress={() => {
+                      setSelectedMember(null);
+                      setMemberQuery('');
+                      setMemberResults([]);
+                    }}>
+                    <Ionicons name="close-circle" size={18} color="#1E40AF" />
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ) : (
+              <>
+                <View style={[styles.searchContainer, { backgroundColor: inputBg, borderColor: inputBorder, marginTop: 12 }]}>
+                  <Ionicons name="search-outline" size={16} color={textSecondary} />
+                  <TextInput
+                    style={[styles.searchInput, { color: textPrimary }]}
+                    placeholder="Type a member name, email, phone, or membership ID..."
+                    placeholderTextColor={textSecondary}
+                    value={memberQuery}
+                    onChangeText={setMemberQuery}
+                    autoCapitalize="none"
+                  />
+                  {memberQuery ? (
+                    <TouchableOpacity onPress={() => setMemberQuery('')}>
+                      <Ionicons name="close-circle" size={16} color={textSecondary} />
+                    </TouchableOpacity>
+                  ) : null}
+                </View>
+                {memberSearchError ? <Text style={styles.memberSearchError}>{memberSearchError}</Text> : null}
+                {isSearchingMembers ? (
+                  <View style={styles.memberSearchingRow}>
+                    <ActivityIndicator size="small" color={primary} />
+                    <Text style={[styles.memberSearchHint, { color: textSecondary }]}>Searching members…</Text>
+                  </View>
+                ) : null}
+                {!isSearchingMembers && memberQuery.trim().length >= 2 && memberResults.length === 0 && !memberSearchError ? (
+                  <Text style={[styles.memberSearchHint, { color: textSecondary, marginTop: 8 }]}>
+                    {`No members match "${memberQuery.trim()}".`}
+                  </Text>
+                ) : null}
+                {memberResults.map((member) => (
+                  <TouchableOpacity
+                    key={member.id}
+                    style={[styles.memberResultRow, { borderBottomColor: inputBorder }]}
+                    onPress={() => {
+                      setSelectedMember({ id: member.id, label: memberDisplayName(member) });
+                      setMemberResults([]);
+                    }}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.memberNameText, { color: textPrimary }]}>{memberDisplayName(member)}</Text>
+                      {member.emailAddress ? (
+                        <Text style={[styles.typeText, { color: textSecondary }]}>{member.emailAddress}</Text>
+                      ) : null}
+                    </View>
+                    <Ionicons name="chevron-forward" size={16} color={textSecondary} />
+                  </TouchableOpacity>
+                ))}
+              </>
+            )}
+          </View>
         )}
 
         {/* Summary Cards */}
@@ -482,9 +617,14 @@ const TransactionHistoryScreen = () => {
 
           <Text style={[styles.pageIndicator, { color: textSecondary }]}>Showing up to 100 transactions</Text>
 
-          <TouchableOpacity style={styles.paginationButton} disabled={!nextCursor || isLoading} onPress={() => void loadTransactions(nextCursor)}>
-            <Text style={[styles.paginationText, { color: primary }]}>Next</Text>
-            <Ionicons name="chevron-forward" size={20} color={primary} />
+          <TouchableOpacity
+            style={styles.paginationButton}
+            disabled={!nextCursor || isLoading}
+            onPress={() => void loadTransactions(nextCursor)}>
+            <Text style={[styles.paginationText, { color: !nextCursor || isLoading ? textSecondary : primary }]}>
+              Next
+            </Text>
+            <Ionicons name="chevron-forward" size={20} color={!nextCursor || isLoading ? textSecondary : primary} />
           </TouchableOpacity>
         </View>
 
@@ -556,8 +696,18 @@ const TransactionHistoryScreen = () => {
                   </View>
 
                   <View style={[styles.modalDetailRow, { borderBottomColor: tableBorder }]}>
+                    <Text style={[styles.modalDetailLabel, { color: textSecondary }]}>Account</Text>
+                    <Text style={[styles.modalDetailValue, { color: textPrimary }]}>{selectedTransaction.accountName}</Text>
+                  </View>
+
+                  <View style={[styles.modalDetailRow, { borderBottomColor: tableBorder }]}>
                     <Text style={[styles.modalDetailLabel, { color: textSecondary }]}>Transaction Date</Text>
                     <Text style={[styles.modalDetailValue, { color: textPrimary }]}>{selectedTransaction.date}</Text>
+                  </View>
+
+                  <View style={[styles.modalDetailRow, { borderBottomColor: tableBorder }]}>
+                    <Text style={[styles.modalDetailLabel, { color: textSecondary }]}>Transaction Time</Text>
+                    <Text style={[styles.modalDetailValue, { color: textPrimary }]}>{selectedTransaction.time}</Text>
                   </View>
 
                   <View style={[styles.modalDetailRow, { borderBottomWidth: 0 }]}>
@@ -567,6 +717,23 @@ const TransactionHistoryScreen = () => {
                     </Text>
                   </View>
                 </View>
+
+                <TouchableOpacity
+                  style={[styles.modalReportButton, { borderColor: '#F59E0B' }]}
+                  onPress={() => {
+                    const reference = selectedTransaction.transactionId || selectedTransaction.id;
+                    setSelectedTransaction(null);
+                    router.push({
+                      pathname: '/create-ticket',
+                      params: {
+                        subject: `Issue with Transaction #${reference}`,
+                      },
+                    });
+                  }}
+                >
+                  <Ionicons name="headset-outline" size={16} color="#F59E0B" />
+                  <Text style={styles.modalReportButtonText}>Report an Issue</Text>
+                </TouchableOpacity>
 
                 <TouchableOpacity
                   style={[styles.modalDoneButton, { backgroundColor: primary }]}
@@ -619,6 +786,59 @@ const styles = StyleSheet.create({
   organizationToggleDescription: {
     fontSize: 12,
     marginTop: 3,
+  },
+  memberSearchCard: {
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 14,
+    marginBottom: 20,
+  },
+  selectedMemberRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 12,
+  },
+  selectedMemberLabel: {
+    fontSize: 12,
+    fontWeight: '500',
+  },
+  selectedMemberChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: '#DBEAFE',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 16,
+  },
+  selectedMemberChipText: {
+    color: '#1E40AF',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  memberSearchError: {
+    color: '#DC2626',
+    fontSize: 12,
+    marginTop: 6,
+  },
+  memberSearchingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 10,
+    paddingVertical: 4,
+  },
+  memberSearchHint: {
+    fontSize: 12,
+    fontStyle: 'italic',
+  },
+  memberResultRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 10,
+    borderBottomWidth: 1,
   },
   errorText: {
     color: '#DC2626',
@@ -855,6 +1075,21 @@ const styles = StyleSheet.create({
   modalDoneButtonText: {
     color: '#FFFFFF',
     fontSize: 14,
+    fontWeight: '600',
+  },
+  modalReportButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingVertical: 10,
+    gap: 6,
+    marginBottom: 12,
+  },
+  modalReportButtonText: {
+    color: '#F59E0B',
+    fontSize: 13,
     fontWeight: '600',
   },
   loadingContainer: {

@@ -1,5 +1,4 @@
 import { Ionicons } from '@expo/vector-icons';
-import * as Crypto from 'expo-crypto';
 import * as Linking from 'expo-linking';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { useRouter } from 'expo-router';
@@ -7,28 +6,41 @@ import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
 import React, { useEffect, useRef, useState } from 'react';
 import {
-    ActivityIndicator,
-    Alert,
-    AppState,
-    Image,
-    KeyboardAvoidingView,
-    Platform,
-    ScrollView,
-    StyleSheet,
-    Text,
-    TouchableOpacity,
-    View
+  ActivityIndicator,
+  Alert,
+  AppState,
+  Image,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View
 } from 'react-native';
 
 import { Colors } from '@/constants/theme';
+import { useToast } from '@/context/ToastContext';
 import { useColorScheme } from '@/hooks/use-color-scheme';
-import { trySilentRefresh } from '@/services/authService';
+import { hasAppPin } from '@/services/app-pin';
+import { AuthError, ensureFreshTokenAfterBiometrics, setBiometricSessionVerified, trySilentRefresh } from '@/services/authService';
+import { consumePendingNotificationRoute, registerDeviceTokenWithBackend } from '@/services/expo-notification';
 // import { authorize } from 'react-native-app-auth';
-import { exchangeCodeAsync, makeRedirectUri } from 'expo-auth-session';
+import {
+  buildAuthorizationUrl,
+  clearOAuthSession,
+  exchangeCodeForTokens,
+  generatePKCE,
+  generateState,
+  makeAppRedirectUri,
+  restoreOAuthSession,
+  saveOAuthSession,
+} from '@/services/oauth';
 
 
 const LoginScreen = () => {
   const router = useRouter();
+  const { showToast } = useToast();
   const colorScheme = useColorScheme();
   const themeColors = Colors[colorScheme ?? 'light'];
 
@@ -36,7 +48,8 @@ const LoginScreen = () => {
   const [isBiometricEnabled, setIsBiometricEnabled] = useState(false);
   const [canUseBiometrics, setCanUseBiometrics] = useState(false);
   const [loading, setLoading] = useState(false);
-  
+  const [orgName, setOrgName] = useState("");
+
   // Track app lifecycle for 2FA handling
   const appState = useRef(AppState.currentState);
   const authStartTimeRef = useRef<number | null>(null);
@@ -50,17 +63,19 @@ const LoginScreen = () => {
     if (Platform.OS === 'android') {
       WebBrowser.warmUpAsync();
     }
-    
+
     // Add app state listener to handle backgrounding
     const subscription = AppState.addEventListener('change', nextAppState => {
       if (
-        appState.current.match(/inactive|background/) &&
+        appState?.current?.match(/inactive|background/) &&
         nextAppState === 'active'
       ) {
-        console.log('App has come to the foreground!');
+        
       }
       appState.current = nextAppState;
     });
+
+    setOrgName(SecureStore.getItem("org_name") ?? "");
 
     return () => {
       if (Platform.OS === 'android') {
@@ -70,28 +85,17 @@ const LoginScreen = () => {
     };
   }, []);
 
-  // Keycloak configuration
-  const keycloakUrl = process.env.EXPO_PUBLIC_KEYCLOAK_URL;
-  const keycloakRealm = process.env.EXPO_PUBLIC_KEYCLOAK_REALM;
-  const keycloakClientId = process.env.EXPO_PUBLIC_KEYCLOAK_CLIENT_ID || 'coop-assist-mobile';
-
-  const redirectUri = makeRedirectUri({
-    scheme: 'com.onersofties.coopassistmobile',
-    path: 'oauth'
-  });
+  const redirectUri = makeAppRedirectUri();
 
   // Restore OAuth session state on mount (in case app was killed during 2FA)
   useEffect(() => {
     const restoreAuthSession = async () => {
       try {
-        const [storedState, storedVerifier] = await Promise.all([
-          SecureStore.getItemAsync('oauth_state'),
-          SecureStore.getItemAsync('code_verifier'),
-        ]);
+        const { state: storedState, codeVerifier: storedVerifier } = await restoreOAuthSession();
         if (storedState) oauthStateRef.current = storedState;
         if (storedVerifier) codeVerifierRef.current = storedVerifier;
       } catch (err) {
-        console.error('Error restoring auth session:', err);
+        
       }
     };
     restoreAuthSession();
@@ -101,48 +105,10 @@ const LoginScreen = () => {
     checkBiometrics();
   }, []);
 
-  // Helper function to generate a random string for PKCE (43-128 chars)
-  // Using only alphanumeric characters to avoid any potential encoding issues with -._~
-  const generateRandomString = (length: number) => {
-    const charset = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-    let result = '';
-    for (let i = 0; i < length; i++) {
-      result += charset.charAt(Math.floor(Math.random() * charset.length));
-    }
-    return result;
-  };
-
-  // Helper function to generate PKCE code verifier and challenge
-  const generatePKCE = async () => {
-    // Generate a code verifier (spec recommends 43-128 chars)
-    const codeVerifier = generateRandomString(64);
-
-    // Generate SHA256 hash of code verifier and encode as base64url
-    const hash = await Crypto.digestStringAsync(
-      Crypto.CryptoDigestAlgorithm.SHA256,
-      codeVerifier,
-      { encoding: 'base64' as any }
-    );
-
-    // Convert base64 to base64url (RFC 7636)
-    const codeChallenge = hash
-      .replace(/\+/g, '-')
-      .replace(/\//g, '_')
-      .replace(/=/g, '');
-
-    return { codeVerifier, codeChallenge };
-  };
-
-  // Helper function to generate random state parameter
-  const generateState = () => {
-    return generateRandomString(32);
-  }
-
   // Set up deep link listener for OAuth callback
   useEffect(() => {
     const handleDeepLink = ({ url }: { url: string }) => {
-      console.log('Deep link received:', url);
-      
+
       const parsed = Linking.parse(url);
       const code = parsed.queryParams?.code as string;
       const state = parsed.queryParams?.state as string;
@@ -150,17 +116,16 @@ const LoginScreen = () => {
       // Ensure we have a code and the state matches what we sent
       if (code && state && state === oauthStateRef.current) {
         if (isProcessingCallbackRef.current) {
-          console.log('Already processing a callback, ignoring duplicate');
           return;
         }
-        console.log('OAuth code received via deep link');
+        
         handleOAuthCallback(code);
       } else if (parsed.queryParams?.error) {
         const error = parsed.queryParams.error as string;
-        console.error('OAuth error:', error);
+        
         setLoading(false);
         cleanupAuthSession();
-        Alert.alert('Authentication Failed', `Error: ${error}`);
+        showToast(`Authentication failed: ${error}`, 'error');
       }
     };
 
@@ -179,15 +144,11 @@ const LoginScreen = () => {
       if (loading && authStartTimeRef.current) {
         const elapsedTime = Date.now() - authStartTimeRef.current;
         if (elapsedTime > 10 * 60 * 1000) {
-          console.warn('OAuth timeout: No callback received after 10 minutes');
+          
           setLoading(false);
           cleanupAuthSession();
 
-          Alert.alert(
-            'Authentication Timeout',
-            'Authentication took too long and was cancelled. Please try again.',
-            [{ text: 'OK' }]
-          );
+          showToast('Authentication took too long and was cancelled. Please try again.', 'error');
         }
       }
     }, 30000);
@@ -203,10 +164,7 @@ const LoginScreen = () => {
     codeVerifierRef.current = null;
     oauthStateRef.current = null;
     isProcessingCallbackRef.current = false;
-    await Promise.all([
-      SecureStore.deleteItemAsync('oauth_state'),
-      SecureStore.deleteItemAsync('code_verifier'),
-    ]);
+    await clearOAuthSession();
   };
 
   const checkBiometrics = async () => {
@@ -224,10 +182,10 @@ const LoginScreen = () => {
     if (isSupported && isEnabled) {
       setLoading(true);
       try {
-        const canRefresh = await trySilentRefresh();
-        setCanUseBiometrics(canRefresh);
+        const refreshOutcome = await trySilentRefresh();
+        setCanUseBiometrics(refreshOutcome === 'ok');
       } catch (err) {
-        console.error('Error checking silent refresh for biometric display:', err);
+        
         setCanUseBiometrics(false);
       } finally {
         setLoading(false);
@@ -240,45 +198,20 @@ const LoginScreen = () => {
   const handleOAuthCallback = async (code: string) => {
     if (isProcessingCallbackRef.current) return;
     isProcessingCallbackRef.current = true;
-    
+
     try {
       // Ensure we have the code verifier
-      let verifier = codeVerifierRef.current;
-      if (!verifier) {
-        console.log('Code verifier missing from ref, trying SecureStore...');
-        verifier = await SecureStore.getItemAsync('code_verifier');
-      }
+      const restored = await restoreOAuthSession();
+      const verifier = codeVerifierRef.current ?? restored.codeVerifier;
 
       if (!verifier) {
-        throw new Error('Code verifier not found. Session may have expired.');
+        throw new Error('Code verifier not found. Session may have expired. Please try signing in again.');
       }
 
-      const discovery = {
-        authorizationEndpoint: `${keycloakUrl}/realms/${keycloakRealm}/protocol/openid-connect/auth`,
-        tokenEndpoint: `${keycloakUrl}/realms/${keycloakRealm}/protocol/openid-connect/token`,
-      };
+      
+      await exchangeCodeForTokens({ code, codeVerifier: verifier, redirectUri });
 
-      console.log('Exchanging code for tokens...');
-      // Exchange code for tokens
-      const tokenResponse = await exchangeCodeAsync(
-        {
-          clientId: keycloakClientId,
-          code: code,
-          redirectUri: redirectUri,
-          extraParams: {
-            code_verifier: verifier,
-          }
-        },
-        discovery as any
-      );
-
-      // Store tokens
-      await SecureStore.setItemAsync('access_token', tokenResponse.accessToken);
-      if (tokenResponse.refreshToken) {
-        await SecureStore.setItemAsync('refresh_token', tokenResponse.refreshToken);
-      }
-
-      console.log('Token exchange successful');
+      
 
       // Close browser and cleanup session
       WebBrowser.dismissBrowser();
@@ -287,16 +220,16 @@ const LoginScreen = () => {
       // After first login, prompt user to enable biometrics for future sessions
       await promptEnableBiometricsIfNeeded();
     } catch (error) {
-      console.error('Token exchange failed:', error);
+      
       await cleanupAuthSession();
       setLoading(false);
       WebBrowser.dismissBrowser();
 
-      Alert.alert(
-        'Authentication Error',
-        'Failed to complete authentication. PKCE verification or network error. Please try again.',
-        [{ text: 'OK' }]
-      );
+      if (error instanceof AuthError) {
+        showToast(error.message, error.severity);
+      } else {
+        showToast('Failed to complete authentication. PKCE verification or network error. Please try again.', 'error');
+      }
     }
   };
 
@@ -328,7 +261,7 @@ const LoginScreen = () => {
                     setIsBiometricEnabled(true);
                   }
                 } catch (err) {
-                  console.error('Error enabling biometrics:', err);
+                  
                 } finally {
                   resolve();
                 }
@@ -339,7 +272,7 @@ const LoginScreen = () => {
       });
     }
 
-    router.replace('/(tabs)');
+    await navigateAfterAuth();
   };
 
 
@@ -347,36 +280,21 @@ const LoginScreen = () => {
     setLoading(true);
     authStartTimeRef.current = Date.now();
     isProcessingCallbackRef.current = false;
-    
+
     try {
       // Generate PKCE parameters
       const { codeVerifier, codeChallenge } = await generatePKCE();
       codeVerifierRef.current = codeVerifier;
 
       // Generate state parameter
-      const state = generateState();
+      const state = await generateState();
       oauthStateRef.current = state;
 
+      const oauthUrl = buildAuthorizationUrl({ state, codeChallenge, redirectUri });
+
       // Persist state and verifier for app-switching robustness
-      await Promise.all([
-        SecureStore.setItemAsync('oauth_state', state),
-        SecureStore.setItemAsync('code_verifier', codeVerifier),
-      ]);
-
-      // Build OAuth authorization URL
-      const authUrl = `${keycloakUrl}/realms/${keycloakRealm}/protocol/openid-connect/auth`;
-      const params = new URLSearchParams({
-        client_id: keycloakClientId,
-        redirect_uri: redirectUri,
-        response_type: 'code',
-        scope: 'openid profile offline_access',
-        state: state,
-        code_challenge: codeChallenge,
-        code_challenge_method: 'S256',
-      });
-
-      const oauthUrl = `${authUrl}?${params.toString()}`;
-      console.log('Opening OAuth URL:', oauthUrl);
+      await saveOAuthSession({ state, codeVerifier, authUrl: oauthUrl });
+      
 
       let result;
       if (Platform.OS === 'android') {
@@ -389,8 +307,6 @@ const LoginScreen = () => {
         // On iOS, openAuthSessionAsync is standard and handles automatic return.
         result = await WebBrowser.openAuthSessionAsync(oauthUrl, redirectUri);
       }
-
-      console.log('Browser session result:', result);
 
       if (result.type === 'success') {
         const url = result.url;
@@ -408,68 +324,86 @@ const LoginScreen = () => {
         // We wait for the Linking listener to catch the redirect.
         setTimeout(() => {
           if (!isProcessingCallbackRef.current) {
-            console.log('Browser closed/dismissed by user');
             setLoading(false);
           }
         }, 3000);
       }
     } catch (error) {
-      console.error('OAuth error:', error);
       await cleanupAuthSession();
       setLoading(false);
 
-      Alert.alert(
-        'Authentication Error',
-        'An error occurred during authentication. Please try again.',
-        [{ text: 'OK' }]
-      );
+      showToast('An error occurred during authentication. Please try again.', 'error');
+    }
+  };
+
+  // Post-auth landing: a notification tap that detoured through login
+  // still lands on its exact screen instead of the dashboard.
+  const navigateAfterAuth = async () => {
+    setBiometricSessionVerified(true);
+    void registerDeviceTokenWithBackend();
+    // First login ever: force App PIN setup before entering the app.
+    if (!(await hasAppPin())) {
+      router.replace('/setup-pin');
+      return;
+    }
+    const pending = await consumePendingNotificationRoute();
+    if (pending) {
+      router.replace(pending);
+    } else {
+      router.replace('/(tabs)');
     }
   };
 
   const onFingerprintLogin = async () => {
     try {
+      // Step 0: Validate the stored session BEFORE showing the fingerprint
+      // modal, so a dead session goes straight to credential login instead
+      // of failing after a successful biometric challenge.
+      setLoading(true);
+      const sessionStatus = await trySilentRefresh();
+      if (sessionStatus === 'offline') {
+        showToast('You appear to be offline. Please check your connection and try again.', 'warning');
+        return;
+      }
+      if (sessionStatus !== 'ok') {
+        setCanUseBiometrics(false);
+        showToast('Your session has expired. Please log in with your credentials.', 'info');
+        return;
+      }
+
       // Step 1: Prompt for biometric authentication
       const result = await LocalAuthentication.authenticateAsync({
         promptMessage: 'Login with Biometrics',
         fallbackLabel: 'Use Passcode',
       });
 
-      console.log('Biometric auth result:', result);
       if (result.success) {
         setLoading(true);
         try {
-          // Step 2: Retrieve the refresh token from Secure Hardware storage
-          // Step 3: Send refresh token to Keycloak for a fresh access token (silent refresh)
-          const isAuthenticated = await trySilentRefresh();
-          if (isAuthenticated) {
-            // Step 4: Keycloak returned a fresh access token — navigate to dashboard
-            router.replace('/(tabs)');
+          const tokenResult = await ensureFreshTokenAfterBiometrics(120);
+          if (tokenResult.success) {
+            await navigateAfterAuth();
           } else {
-            Alert.alert(
-              'Session Expired',
-              'Your session has expired. Please log in with your credentials.',
-              [{ text: 'OK' }]
+            showToast(
+              tokenResult.error || 'Your session has expired. Please log in with your credentials.',
+              tokenResult.offline ? 'warning' : 'info',
             );
           }
         } catch (authError) {
           console.error('Silent refresh failed during biometric login:', authError);
-          Alert.alert(
-            'Session Expired',
-            'Your session has expired. Please log in with your credentials.',
-            [{ text: 'OK' }]
-          );
+          showToast('Your session has expired. Please log in with your credentials.', 'info');
         } finally {
           setLoading(false);
         }
       }
     } catch (error) {
       console.error('Biometric auth error:', error);
-      Alert.alert('Error', 'Biometric authentication failed.');
+      showToast('Biometric authentication failed.', 'error');
     }
   };
 
-  const logoSource = colorScheme === 'dark' 
-    ? require('@/assets/images/splash.png') 
+  const logoSource = colorScheme === 'dark'
+    ? require('@/assets/images/splash.png')
     : require('@/assets/images/logo_light.png');
 
   return (
@@ -485,6 +419,16 @@ const LoginScreen = () => {
               style={styles.logo}
               resizeMode="contain"
             />
+          </View>
+          <View style={styles.brandContainer}>
+            <View style={styles.brandInner}>
+              <Text style={[styles.brandTitle, { color: colorScheme === 'dark' ? '#90CDF4' : '#173581' }]}>
+                {orgName}
+              </Text>
+              <Text style={[styles.brandSubtitle, { color: colorScheme === 'dark' ? '#94A3B8' : '#64748B' }]}>
+                {/* powered by Coop Orbit */}
+              </Text>
+            </View>
           </View>
           <Text style={[styles.secureAccess, { color: colorScheme === 'dark' ? '#A0AEC0' : '#4A5568' }]}>Secure Space Access</Text>
         </View>
@@ -545,8 +489,8 @@ const LoginScreen = () => {
               <View style={styles.loadingContent}>
                 <ActivityIndicator color="#fff" />
                 <Text style={styles.loadingText}>
-                  {authStartTimeRef.current && Date.now() - authStartTimeRef.current > 3000 
-                    ? 'Waiting for 2FA...' 
+                  {authStartTimeRef.current && Date.now() - authStartTimeRef.current > 3000
+                    ? 'Waiting for 2FA...'
                     : 'Signing In...'}
                 </Text>
               </View>
@@ -554,6 +498,25 @@ const LoginScreen = () => {
               <Text style={styles.signInButtonText}>Sign In</Text>
             )}
           </TouchableOpacity>
+
+          <View style={styles.legalNoticeContainer}>
+            <Text style={[styles.legalNoticeText, { color: colorScheme === 'dark' ? '#A0AEC0' : '#718096' }]}>
+              By continuing, you agree to Coop Orbit's{' '}
+              <Text
+                style={[styles.legalNoticeLink, { color: colorScheme === 'dark' ? '#90CDF4' : '#173581' }]}
+                onPress={() => WebBrowser.openBrowserAsync('https://cooporbit.com/terms')}
+              >
+                Terms of Service
+              </Text>{' '}
+              and{' '}
+              <Text
+                style={[styles.legalNoticeLink, { color: colorScheme === 'dark' ? '#90CDF4' : '#173581' }]}
+                onPress={() => WebBrowser.openBrowserAsync('https://cooporbit.com/privacy')}
+              >
+                Privacy Policy
+              </Text>.
+            </Text>
+          </View>
 
           {/* <View style={styles.footer}>
             <Text style={styles.footerText}>
@@ -589,6 +552,26 @@ const styles = StyleSheet.create({
   logo: {
     width: 300,
     height: 200,
+  },
+  brandContainer: {
+    alignItems: 'center',
+    marginTop: 12,
+    marginBottom: 6,
+  },
+  brandInner: {
+    alignItems: 'flex-end',
+  },
+  brandTitle: {
+    fontSize: 24,
+    fontWeight: 'bold',
+    textAlign: 'center',
+    letterSpacing: 0.3,
+  },
+  brandSubtitle: {
+    fontSize: 11,
+    fontWeight: '500',
+    marginTop: 2,
+    textAlign: 'right',
   },
   secureAccess: {
     fontSize: 14,
@@ -704,5 +687,19 @@ const styles = StyleSheet.create({
   createAccount: {
     color: '#1A202C',
     fontWeight: 'bold',
+  },
+  legalNoticeContainer: {
+    marginTop: 8,
+    paddingHorizontal: 12,
+    alignItems: 'center',
+  },
+  legalNoticeText: {
+    fontSize: 12,
+    lineHeight: 18,
+    textAlign: 'center',
+  },
+  legalNoticeLink: {
+    fontWeight: 'bold',
+    textDecorationLine: 'underline',
   },
 });

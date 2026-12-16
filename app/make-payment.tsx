@@ -5,10 +5,11 @@ import { jwtDecode } from 'jwt-decode';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -17,9 +18,11 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { useColorScheme } from '@/hooks/use-color-scheme';
-import { AccountService, type AccountDto, type UserSearchDto } from '@/services/accountService';
-import { getValidAccessToken } from '@/services/authService';
+import { DatePickerField } from '@/components/date-picker-field';
+import { useToast } from '@/context/ToastContext';
+import { useAppPalette } from '@/hooks/use-app-palette';
+import { AccountService, type AccountDto, type OrganizationBankAccountDto, type UserSearchDto } from '@/services/accountService';
+import { AuthError, getValidAccessToken, withExternalActivity } from '@/services/authService';
 
 interface AccessTokenClaims {
   name?: string;
@@ -29,16 +32,15 @@ interface AccessTokenClaims {
   resource_access?: Record<string, { roles?: string[] }>;
 }
 
-const DEFAULT_ACCOUNTS = [
-  { id: '1', accountName: 'Cooperative Savings', accountType: 'Savings' },
-  { id: '2', accountName: 'Loan Repayment', accountType: 'Loans' },
-  { id: '3', accountName: 'Shares / Contributions', accountType: 'Shares' },
+const DEFAULT_ACCOUNTS: AccountDto[] = [
+  // { id: '1', accountName: 'Cooperative Savings', accountType: 'Savings' },
+  // { id: '2', accountName: 'Loan Repayment', accountType: 'Loans' },
+  // { id: '3', accountName: 'Shares / Contributions', accountType: 'Shares' },
 ];
 
 export default function SplitPaymentScreen() {
   const router = useRouter();
-  const colorScheme = useColorScheme();
-  const isDark = colorScheme === 'dark';
+  const { isDark, colors, common } = useAppPalette();
 
   // Role & Token State
   const [canSelectBeneficiary, setCanSelectBeneficiary] = useState(false);
@@ -55,31 +57,59 @@ export default function SplitPaymentScreen() {
   const [isSearchingMembers, setIsSearchingMembers] = useState(false);
   const [selectedMember, setSelectedMember] = useState<UserSearchDto | null>(null);
 
-  const [totalTransferStr, setTotalTransferStr] = useState('');
+  // Total is derived from the per-account amounts below, not typed separately.
+  // Transaction date defaults to today; the picker lets the user backdate it
+  // (e.g. recording a transfer made earlier). Future dates are not allowed.
+  const [transactionDate, setTransactionDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [allocations, setAllocations] = useState<Record<string, string>>({});
   const [attachedFiles, setAttachedFiles] = useState<DocumentPicker.DocumentPickerAsset[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [showBankDetails, setShowBankDetails] = useState(false);
+  const [showConfirm, setShowConfirm] = useState(false);
+  const [bankAccounts, setBankAccounts] = useState<OrganizationBankAccountDto[]>([]);
+  const [isLoadingBankAccounts, setIsLoadingBankAccounts] = useState(false);
+  const toast = useToast();
 
-  // Theme Colors
-  const bg = isDark ? '#121212' : '#F8F9FB';
-  const cardBg = isDark ? '#1E1E1E' : '#FFFFFF';
-  const textPrimary = isDark ? '#FFFFFF' : '#1A202C';
-  const textSecondary = isDark ? '#A0AEC0' : '#4A5568';
-  const inputBg = isDark ? '#2D3748' : '#F7FAFC';
-  const borderColor = isDark ? '#2D3748' : '#E2E8F0';
-  const primary = '#173581';
+  const openBankDetails = async () => {
+    setShowBankDetails(true);
+    setIsLoadingBankAccounts(true);
+    try {
+      setBankAccounts(await AccountService.getOrganizationBankAccounts(false));
+    } catch {
+      setBankAccounts([]);
+      toast.showToast('Unable to load organization bank details', 'error');
+    } finally {
+      setIsLoadingBankAccounts(false);
+    }
+  };
 
-  // Derived Calculations
-  const totalTransfer = parseFloat(totalTransferStr.replace(/,/g, '')) || 0;
+  const copyAccountNumber = async (account: OrganizationBankAccountDto) => {
+    try {
+      await Share.share({ message: account.accountNumber, title: 'Account number' });
+    } catch {
+      toast.showToast('Could not share the account number', 'error');
+    }
+  };
+
+  // Theme colors (centralized in constants/app-theme.ts via useAppPalette)
+  const bg = colors.bg;
+  const cardBg = colors.card;
+  const textPrimary = colors.text;
+  const textSecondary = colors.muted;
+  const inputBg = colors.input;
+  const borderColor = colors.border;
+  const primary = colors.primary;
+  const warningColor = colors.warning;
+
+  // Derived Calculations — total follows what was typed per account.
   const totalAllocated: number = Object.values<string>(allocations).reduce((acc: number, val: string) => {
     const num = parseFloat(val.replace(/,/g, '')) || 0;
     return acc + num;
   }, 0);
 
-  const remaining = totalTransfer - totalAllocated;
-  const isBalanced = totalTransfer > 0 && remaining === 0;
-  const isOverAllocated = remaining < 0;
-  const allocationPercent = totalTransfer > 0 ? Math.min(100, (totalAllocated / totalTransfer) * 100) : 0;
+  const totalTransfer = totalAllocated;
+  const isBalanced = totalAllocated > 0;
+  const allocationPercent = totalAllocated > 0 ? 100 : 0;
 
   // 1. Check User Roles from Token
   useEffect(() => {
@@ -96,7 +126,11 @@ export default function SplitPaymentScreen() {
 
         const name = claims.name || claims.preferred_username || claims.given_name || 'Myself';
         setCurrentUserName(name);
-      } catch {
+      } catch (error) {
+        if (error instanceof AuthError && error.kind === 'network') {
+          toast.showToast(error.message, 'warning');
+          return;
+        }
         setCanSelectBeneficiary(false);
       }
     };
@@ -104,17 +138,20 @@ export default function SplitPaymentScreen() {
     void checkRolesAndUser();
   }, []);
 
-  // 2. Load Payment Accounts
-  const loadAccounts = useCallback(async () => {
+  // 2. Load Payment Accounts — scoped to the selected member when an
+  // admin/secretary pays on behalf of someone else, otherwise the caller.
+  const loadAccounts = useCallback(async (memberId?: string | null) => {
     setIsLoadingAccounts(true);
     try {
-      const fetchedAccounts = await AccountService.getPaymentAccounts();
+      const fetchedAccounts = await AccountService.getPaymentAccounts(memberId ?? undefined);
       const active = fetchedAccounts.filter((acc) => acc.isActive !== false);
       if (active.length > 0) {
         setAccounts(active);
       } else {
         setAccounts(DEFAULT_ACCOUNTS as any);
       }
+      // Balances belong to a different person — drop stale allocations.
+      setAllocations({});
     } catch {
       setAccounts(DEFAULT_ACCOUNTS as any);
     } finally {
@@ -148,21 +185,35 @@ export default function SplitPaymentScreen() {
     setSelectedMember(member);
     setMemberSearchQuery('');
     setSearchResults([]);
+    void loadAccounts(member.id);
+  };
+
+  const handleClearMember = () => {
+    setSelectedMember(null);
+    void loadAccounts();
+  };
+
+  const handlePaymentTargetChange = (target: 'myself' | 'member') => {
+    setPaymentTarget(target);
+    if (target === 'myself') {
+      setSelectedMember(null);
+      void loadAccounts();
+    }
   };
 
   const handleDocumentPick = async () => {
     try {
-      const result = await DocumentPicker.getDocumentAsync({
+      const result = await withExternalActivity(() => DocumentPicker.getDocumentAsync({
         type: ['image/jpeg', 'image/png', 'application/pdf'],
         copyToCacheDirectory: false,
         multiple: true,
-      });
+      }));
 
       if (!result.canceled && result.assets) {
         setAttachedFiles((prev) => [...prev, ...result.assets]);
       }
     } catch {
-      Alert.alert('Error', 'Could not pick document');
+      toast.showToast('Could not pick document', 'error');
     }
   };
 
@@ -170,7 +221,28 @@ export default function SplitPaymentScreen() {
     setAttachedFiles((prev) => prev.filter((f) => f.uri !== uri));
   };
 
-  const handleAllocationChange = (id: string, value: string) => {
+  // Maximum payable into an account without overpaying it. Loan balances
+  // stay positive while owed (disbursement credits, repayments debit);
+  // admin/interest balances go negative while owed (charges debit, payments
+  // credit). Savings deposits are intentionally uncapped (undefined).
+  // Loan and engagement (dues) balances stay positive while owed, so both
+  // are capped at the balance. Admin/interest balances go negative while
+  // owed (charges debit, payments credit). Savings deposits are uncapped.
+  const getOwedCap = (account: AccountDto): number | undefined => {
+    const type = (account.accountType || '').toLowerCase();
+    if (type === 'loan' || type === 'engagement') return Math.max(0, account.balance ?? 0);
+    if (type === 'admin' || type === 'interest') return Math.max(0, -(account.balance ?? 0));
+    return undefined;
+  };
+
+  const handleAllocationChange = (id: string, value: string, cap?: number) => {
+    const parsed = parseFloat(value.replace(/[^0-9.]/g, '')) || 0;
+
+    if (cap !== undefined && parsed > cap) {
+      toast.showToast(`Amount exceeds the outstanding balance of ₦${cap.toLocaleString()}. Please enter a lower amount.`, 'warning');
+      value = '';
+    }
+
     const formatted = value.replace(/[^0-9]/g, '');
     setAllocations((prev) => ({
       ...prev,
@@ -178,11 +250,10 @@ export default function SplitPaymentScreen() {
     }));
   };
 
-  const autoFillAccount = (id: string) => {
-    if (remaining <= 0) return;
-    const currentVal = parseFloat(allocations[id] || '0') || 0;
-    const proposed = currentVal + remaining;
-    handleAllocationChange(id, String(proposed));
+  const autoFillAccount = (id: string, cap?: number) => {
+    if (cap !== undefined) {
+      handleAllocationChange(id, String(cap), cap);
+    }
   };
 
   const getAccountIcon = (type: string) => {
@@ -198,17 +269,22 @@ export default function SplitPaymentScreen() {
     }
   };
 
-  const submitPayment = async () => {
-    if (!isBalanced || totalTransfer <= 0) {
-      Alert.alert('Validation Error', 'Please ensure total allocated matches the transfer amount exactly.');
+  const submitPayment = () => {
+    if (!isBalanced) {
+      toast.showToast('Type the amount you transferred into each account below.', 'warning');
       return;
     }
 
     if (canSelectBeneficiary && paymentTarget === 'member' && !selectedMember) {
-      Alert.alert('Beneficiary Required', 'Please select a beneficiary member before completing the allocation.');
+      toast.showToast('Please select a beneficiary member before completing the allocation.', 'warning');
       return;
     }
 
+    setShowConfirm(true);
+  };
+
+  const confirmSubmitPayment = async () => {
+    setShowConfirm(false);
     setIsSubmitting(true);
     try {
       const requestAmounts = accounts
@@ -222,7 +298,7 @@ export default function SplitPaymentScreen() {
         amount: totalTransfer,
         requestAmounts,
         beneficiaryId: paymentTarget === 'member' && selectedMember ? selectedMember.id : undefined,
-        transactionDate: new Date().toISOString(),
+        transactionDate: new Date(`${transactionDate}T00:00:00.000Z`).toISOString(),
         receipts: attachedFiles.map((file) => ({
           id: file.uri,
           name: file.name,
@@ -232,11 +308,10 @@ export default function SplitPaymentScreen() {
       };
 
       await AccountService.createPaymentRequest(payload);
-      Alert.alert('Success', 'Split payment request submitted successfully!', [
-        { text: 'OK', onPress: () => router.back() },
-      ]);
+      toast.showToast('Split payment request submitted successfully!', 'success');
+      router.back();
     } catch (error) {
-      Alert.alert('Error', error instanceof Error ? error.message : 'Failed to submit payment request');
+      toast.showToast(error instanceof Error ? error.message : 'Failed to submit payment request', 'error');
     } finally {
       setIsSubmitting(false);
     }
@@ -257,9 +332,17 @@ export default function SplitPaymentScreen() {
 
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
         <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-          <Text style={[styles.subtitle, { color: textSecondary, marginBottom: 20 }]}>
+          <Text style={[styles.subtitle, { color: textSecondary, marginBottom: 12 }]}>
             Distribute a single transfer across your savings, loans, and contributions.
           </Text>
+
+          <TouchableOpacity
+            style={[styles.bankDetailsButton, { borderColor: primary }]}
+            onPress={() => void openBankDetails()}
+          >
+            <Ionicons name="business-outline" size={18} color={primary} />
+            <Text style={[styles.bankDetailsText, { color: primary }]}>View organization bank details</Text>
+          </TouchableOpacity>
 
           <View style={[styles.card, { backgroundColor: cardBg }]}>
             {/* PAYMENT BENEFICIARY - Visible ONLY for Admin & Secretary */}
@@ -273,10 +356,7 @@ export default function SplitPaymentScreen() {
                       { borderColor: paymentTarget === 'myself' ? '#10B981' : borderColor },
                       paymentTarget === 'myself' && { backgroundColor: isDark ? '#064E3B20' : '#ECFDF5' },
                     ]}
-                    onPress={() => {
-                      setPaymentTarget('myself');
-                      setSelectedMember(null);
-                    }}
+                    onPress={() => handlePaymentTargetChange('myself')}
                   >
                     <View style={[styles.radio, paymentTarget === 'myself' && styles.radioActive]} />
                     <View style={{ flex: 1 }}>
@@ -293,7 +373,7 @@ export default function SplitPaymentScreen() {
                       { borderColor: paymentTarget === 'member' ? '#10B981' : borderColor },
                       paymentTarget === 'member' && { backgroundColor: isDark ? '#064E3B20' : '#ECFDF5' },
                     ]}
-                    onPress={() => setPaymentTarget('member')}
+                    onPress={() => handlePaymentTargetChange('member')}
                   >
                     <View style={[styles.radio, paymentTarget === 'member' && styles.radioActive]} />
                     <View style={{ flex: 1 }}>
@@ -320,7 +400,7 @@ export default function SplitPaymentScreen() {
                             </Text>
                           ) : null}
                         </View>
-                        <TouchableOpacity onPress={() => setSelectedMember(null)} style={{ padding: 4 }}>
+                        <TouchableOpacity onPress={handleClearMember} style={{ padding: 4 }}>
                           <Ionicons name="close-circle" size={20} color="#EF4444" />
                         </TouchableOpacity>
                       </View>
@@ -374,46 +454,53 @@ export default function SplitPaymentScreen() {
               </View>
             )}
 
-            {/* Total Transfer Amount */}
+            {/* Total Transfer Amount — auto-sums the amounts typed below */}
             <View style={[styles.section, { borderTopWidth: canSelectBeneficiary ? 1 : 0, borderColor, paddingTop: canSelectBeneficiary ? 24 : 0 }]}>
               <Text style={styles.sectionLabelCenter}>TOTAL BANK TRANSFER AMOUNT</Text>
+              <Text style={[styles.dateHint, { color: textSecondary, textAlign: 'center', marginBottom: 4 }]}>
+                Type amounts below — the total updates automatically.
+              </Text>
               <View style={styles.amountInputRow}>
                 <Text style={styles.currencySymbol}>₦</Text>
-                <TextInput
-                  style={[styles.hugeInput, { color: textPrimary }]}
-                  placeholder="0"
-                  placeholderTextColor={textSecondary}
-                  keyboardType="numeric"
-                  value={totalTransferStr}
-                  onChangeText={(val) => {
-                    const formatted = val.replace(/[^0-9]/g, '');
-                    setTotalTransferStr(formatted);
-                  }}
-                />
+                <Text style={[styles.hugeInput, { color: textPrimary }]}>
+                  {totalTransfer === 0 ? '0' : totalTransfer.toLocaleString()}
+                </Text>
               </View>
               {isBalanced ? (
                 <View style={styles.balancedBadge}>
                   <Ionicons name="checkmark-circle" size={16} color="#10B981" />
-                  <Text style={styles.balancedText}>Amount Validated</Text>
-                </View>
-              ) : isOverAllocated ? (
-                <View style={[styles.balancedBadge, { backgroundColor: '#FEE2E2' }]}>
-                  <Ionicons name="alert-circle" size={16} color="#EF4444" />
-                  <Text style={[styles.balancedText, { color: '#EF4444' }]}>
-                    ₦{Math.abs(remaining).toLocaleString()} Over-allocated
-                  </Text>
+                  <Text style={styles.balancedText}>₦{totalTransfer.toLocaleString()} entered</Text>
                 </View>
               ) : (
                 <View style={styles.amountDivider} />
               )}
             </View>
 
+            {/* Transaction Date */}
+            <View style={[styles.section, { borderTopWidth: 1, borderColor, paddingTop: 24 }]}>
+              <Text style={styles.sectionLabelCenter}>TRANSACTION DATE</Text>
+              <DatePickerField
+                value={transactionDate}
+                onChange={setTransactionDate}
+                maximumDate={new Date().toISOString().slice(0, 10)}
+                dark={isDark}
+                accent={primary}
+                textPrimary={textPrimary}
+                textSecondary={textSecondary}
+                inputBorder={borderColor}
+                inputBg={inputBg}
+              />
+              <Text style={[styles.dateHint, { color: textSecondary }]}>
+                Defaults to today. Change it if the transfer was made on an earlier date.
+              </Text>
+            </View>
+
             {/* Allocation Progress */}
             <View style={[styles.progressSection, { borderTopWidth: 1, borderColor, backgroundColor: isDark ? '#1E293B' : '#F8FAFC' }]}>
               <View style={styles.progressHeader}>
-                <Text style={[styles.progressTitle, { color: textPrimary }]}>Allocation Progress</Text>
+                <Text style={[styles.progressTitle, { color: textPrimary }]}>Total entered</Text>
                 <Text style={[styles.progressAmounts, { color: textSecondary }]}>
-                  <Text style={{ fontWeight: 'bold', color: textPrimary }}>₦{totalAllocated.toLocaleString()}</Text> of ₦{totalTransfer.toLocaleString()}
+                  <Text style={{ fontWeight: 'bold', color: textPrimary }}>₦{totalAllocated.toLocaleString()}</Text>
                 </Text>
               </View>
               <View style={styles.progressBarBg}>
@@ -422,14 +509,11 @@ export default function SplitPaymentScreen() {
                     styles.progressBarFill,
                     {
                       width: `${allocationPercent}%`,
-                      backgroundColor: isBalanced ? '#10B981' : isOverAllocated ? '#EF4444' : primary,
+                      backgroundColor: '#10B981',
                     },
                   ]}
                 />
               </View>
-              {totalTransfer > 0 && !isBalanced && !isOverAllocated && (
-                <Text style={styles.remainingText}>₦{remaining.toLocaleString()} Remaining</Text>
-              )}
             </View>
 
             {/* Account Allocations List */}
@@ -448,18 +532,21 @@ export default function SplitPaymentScreen() {
                         <View style={{ flex: 1 }}>
                           <Text style={[styles.splitLabel, { color: textPrimary }]}>{account.accountName}</Text>
                           <Text style={[styles.splitSub, { color: textSecondary }]}>
-                            {account.accountType}
+                            {account.accountType} ({account.accountDescription})
                           </Text>
                         </View>
 
-                        {remaining > 0 && (
-                          <TouchableOpacity
-                            style={[styles.autoFillButton, { borderColor: primary }]}
-                            onPress={() => autoFillAccount(account.id)}
-                          >
-                            <Text style={[styles.autoFillText, { color: primary }]}>+ Auto-fill</Text>
-                          </TouchableOpacity>
-                        )}
+                        {(() => {
+                          const owedCap = getOwedCap(account);
+                          return owedCap !== undefined && owedCap > 0 ? (
+                            <TouchableOpacity
+                              style={[styles.autoFillButton, { borderColor: primary }]}
+                              onPress={() => autoFillAccount(account.id, owedCap)}
+                            >
+                              <Text style={[styles.autoFillText, { color: primary }]}>+ Fill owed</Text>
+                            </TouchableOpacity>
+                          ) : null;
+                        })()}
                       </View>
 
                       <View style={[styles.inputContainer, { borderColor, backgroundColor: cardBg }]}>
@@ -470,9 +557,17 @@ export default function SplitPaymentScreen() {
                           placeholderTextColor={textSecondary}
                           keyboardType="numeric"
                           value={allocations[account.id] || ''}
-                          onChangeText={(val) => handleAllocationChange(account.id, val)}
+                          onChangeText={(val) => handleAllocationChange(account.id, val, getOwedCap(account))}
                         />
                       </View>
+                      {(() => {
+                        const owedCap = getOwedCap(account);
+                        return owedCap !== undefined && owedCap > 0 ? (
+                          <Text style={[styles.splitSub, { color: warningColor }]}>
+                            {account.accountType.toLowerCase() === 'loan' ? 'Loan Amount Due:' : account.accountType.toLowerCase() === 'engagement' ? 'Dues Outstanding:' : 'Amount Due:'} ₦{owedCap.toLocaleString()}
+                          </Text>
+                        ) : null;
+                      })()}
                     </View>
                   );
                 })
@@ -499,9 +594,9 @@ export default function SplitPaymentScreen() {
                 </View>
               )}
 
-              <TouchableOpacity style={[styles.uploadButton, { borderColor }]} onPress={handleDocumentPick}>
+              <TouchableOpacity style={common.uploadButton} onPress={handleDocumentPick}>
                 <Ionicons name="cloud-upload-outline" size={22} color={primary} />
-                <Text style={[styles.uploadText, { color: primary }]}>Select PDF or Image</Text>
+                <Text style={common.uploadButtonText}>Select PDF or Image</Text>
               </TouchableOpacity>
             </View>
 
@@ -514,7 +609,7 @@ export default function SplitPaymentScreen() {
                   : styles.submitDisabled,
               ]}
               disabled={!isBalanced || totalTransfer <= 0 || isSubmitting}
-              onPress={() => void submitPayment()}
+              onPress={submitPayment}
             >
               {isSubmitting ? (
                 <ActivityIndicator color="#FFFFFF" />
@@ -525,6 +620,117 @@ export default function SplitPaymentScreen() {
           </View>
         </ScrollView>
       </KeyboardAvoidingView>
+
+      <Modal visible={showConfirm} transparent animationType="slide" onRequestClose={() => setShowConfirm(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { backgroundColor: cardBg }]}>
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: textPrimary }]}>Confirm Payment Request</Text>
+              <TouchableOpacity onPress={() => setShowConfirm(false)}>
+                <Ionicons name="close" size={22} color={textSecondary} />
+              </TouchableOpacity>
+            </View>
+            <Text style={[styles.modalHint, { color: textSecondary }]}>
+              Check that the total below matches what you transferred before submitting.
+            </Text>
+            <View style={[styles.confirmRow, { borderBottomColor: borderColor }]}>
+              <Text style={[styles.confirmLabel, { color: textSecondary }]}>Total transfer</Text>
+              <Text style={[styles.confirmValue, { color: textPrimary }]}>₦{totalTransfer.toLocaleString()}</Text>
+            </View>
+            <View style={[styles.confirmRow, { borderBottomColor: borderColor }]}>
+              <Text style={[styles.confirmLabel, { color: textSecondary }]}>Beneficiary</Text>
+              <Text style={[styles.confirmValue, { color: textPrimary }]}>
+                {paymentTarget === 'member' && selectedMember
+                  ? `${selectedMember.firstName} ${selectedMember.lastName}`
+                  : currentUserName}
+              </Text>
+            </View>
+            <View style={[styles.confirmRow, { borderBottomColor: borderColor }]}>
+              <Text style={[styles.confirmLabel, { color: textSecondary }]}>Transaction date</Text>
+              <Text style={[styles.confirmValue, { color: textPrimary }]}>{transactionDate}</Text>
+            </View>
+            {accounts
+              .filter((acc) => parseFloat(allocations[acc.id] || '0') > 0)
+              .map((acc) => (
+                <View key={acc.id} style={[styles.confirmRow, { borderBottomColor: borderColor }]}>
+                  <Text style={[styles.confirmLabel, { color: textSecondary }]} numberOfLines={1}>
+                    {acc.accountName}
+                  </Text>
+                  <Text style={[styles.confirmValue, { color: textPrimary }]}>
+                    ₦{(parseFloat(allocations[acc.id] || '0') || 0).toLocaleString()}
+                  </Text>
+                </View>
+              ))}
+            <View style={[styles.confirmRow, { borderBottomWidth: 0 }]}>
+              <Text style={[styles.confirmLabel, { color: textSecondary }]}>Receipts attached</Text>
+              <Text style={[styles.confirmValue, { color: textPrimary }]}>{attachedFiles.length}</Text>
+            </View>
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={[styles.cancelButton, { borderColor }]}
+                onPress={() => setShowConfirm(false)}
+                disabled={isSubmitting}
+              >
+                <Text style={[styles.cancelText, { color: textSecondary }]}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.saveButton, { backgroundColor: primary }]}
+                onPress={() => void confirmSubmitPayment()}
+                disabled={isSubmitting}
+              >
+                {isSubmitting
+                  ? <ActivityIndicator size="small" color="#FFFFFF" />
+                  : <Text style={styles.saveText}>Confirm & Submit</Text>}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={showBankDetails} transparent animationType="slide" onRequestClose={() => setShowBankDetails(false)}>
+        <View style={styles.modalOverlay}>
+          <View style={[styles.modalCard, { backgroundColor: cardBg }]}>
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: textPrimary }]}>Organization Bank Details</Text>
+              <TouchableOpacity onPress={() => setShowBankDetails(false)}>
+                <Ionicons name="close" size={22} color={textSecondary} />
+              </TouchableOpacity>
+            </View>
+            <Text style={[styles.modalHint, { color: textSecondary }]}>
+              Transfer your total amount to any of these accounts, then copy the account number.
+            </Text>
+            {isLoadingBankAccounts ? (
+              <ActivityIndicator style={{ paddingVertical: 24 }} color={primary} />
+            ) : bankAccounts.length === 0 ? (
+              <Text style={[styles.modalEmpty, { color: textSecondary }]}>
+                No bank details available. Please contact your administrator.
+              </Text>
+            ) : (
+              bankAccounts.map((account) => (
+                <View key={account.id} style={[styles.bankRow, { borderColor, backgroundColor: inputBg }]}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.bankName, { color: textPrimary }]}>{account.bankName}</Text>
+                    <Text style={[styles.bankNumber, { color: textPrimary }]} selectable>
+                      {account.accountNumber}
+                    </Text>
+                    {account.description ? (
+                      <Text style={[styles.bankDesc, { color: textSecondary }]}>{account.description}</Text>
+                    ) : null}
+                  </View>
+                  <TouchableOpacity
+                    style={[styles.copyButton, { backgroundColor: primary }]}
+                    onPress={() => void copyAccountNumber(account)}
+                    accessibilityLabel={`Copy ${account.bankName} account number`}
+                  >
+                    <Ionicons name="copy-outline" size={16} color="#FFFFFF" />
+                    <Text style={styles.copyText}>Copy</Text>
+                  </TouchableOpacity>
+                </View>
+              ))
+            )}
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -568,6 +774,11 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
     textAlign: 'center',
     marginBottom: 8,
+  },
+  dateHint: {
+    fontSize: 12,
+    textAlign: 'center',
+    marginTop: 8,
   },
   toggleRow: {
     flexDirection: 'row',
@@ -822,20 +1033,6 @@ const styles = StyleSheet.create({
     flex: 1,
     fontSize: 12,
   },
-  uploadButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderStyle: 'dashed',
-    borderRadius: 8,
-    paddingVertical: 14,
-    gap: 8,
-  },
-  uploadText: {
-    fontSize: 13,
-    fontWeight: '600',
-  },
   submitButton: {
     paddingVertical: 14,
     borderRadius: 10,
@@ -846,6 +1043,133 @@ const styles = StyleSheet.create({
     backgroundColor: '#CBD5E1',
   },
   submitButtonText: {
+    color: '#FFFFFF',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  bankDetailsButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1.5,
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    gap: 8,
+    marginBottom: 20,
+  },
+  bankDetailsText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.4)',
+    justifyContent: 'flex-end',
+  },
+  modalCard: {
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 20,
+    paddingBottom: 32,
+    gap: 4,
+  },
+  modalHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: '700',
+  },
+  modalHint: {
+    fontSize: 12,
+    marginTop: 4,
+    marginBottom: 12,
+  },
+  modalEmpty: {
+    fontSize: 13,
+    textAlign: 'center',
+    paddingVertical: 24,
+  },
+  bankRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderRadius: 10,
+    padding: 12,
+    gap: 10,
+    marginBottom: 10,
+  },
+  bankName: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  bankNumber: {
+    fontSize: 15,
+    fontWeight: '600',
+    fontFamily: 'monospace',
+    marginTop: 4,
+  },
+  bankDesc: {
+    fontSize: 12,
+    marginTop: 4,
+  },
+  copyButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    gap: 4,
+  },
+  copyText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  confirmRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    gap: 12,
+  },
+  confirmLabel: {
+    fontSize: 13,
+    flexShrink: 1,
+  },
+  confirmValue: {
+    fontSize: 13,
+    fontWeight: '700',
+    textAlign: 'right',
+    flexShrink: 1,
+  },
+  modalActions: {
+    flexDirection: 'row',
+    gap: 12,
+    marginTop: 16,
+  },
+  cancelButton: {
+    flex: 1,
+    borderWidth: 1,
+    borderRadius: 10,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  cancelText: {
+    fontSize: 14,
+    fontWeight: '600',
+  },
+  saveButton: {
+    flex: 1,
+    borderRadius: 10,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  saveText: {
     color: '#FFFFFF',
     fontSize: 14,
     fontWeight: '700',
